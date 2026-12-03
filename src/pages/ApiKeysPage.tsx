@@ -7,6 +7,8 @@ import { createApiKey, deleteApiKey, listApiKeys, updateApiKey } from '../lib/ap
 import type { ApiKeyItem, ApiKeyListData, CreatedApiKey } from '../types';
 import { cn } from '../lib/utils';
 
+const KEY_MASK = '••••••••';
+
 function fmt(value: string | null | undefined): string {
   if (!value) return '—';
   const d = new Date(value);
@@ -70,7 +72,9 @@ export default function ApiKeysPage({ onBack, onOpenNav }: { onBack: () => void;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
-    return items.filter((k) => `${k.name} ${k.id} ${k.status}`.toLowerCase().includes(q));
+    return items.filter((k) =>
+      `${k.name} ${k.id} ${k.status} ${k.key_prefix ?? ''} ${k.key_suffix ?? ''}`.toLowerCase().includes(q),
+    );
   }, [items, query]);
 
   const submitCreate = async () => {
@@ -263,7 +267,17 @@ export default function ApiKeysPage({ onBack, onOpenNav }: { onBack: () => void;
                         <span className="flex-none font-mono text-micro text-muted-2">#{key.id}</span>
                       </div>
                       <div className="mt-0.5 text-xs text-muted-2 sm:truncate">
-                        Created {fmt(key.created_at)} · Last used {key.last_used_at ? fmt(key.last_used_at) : 'never'} · Expires{' '}
+                        <code
+                          className={cn(
+                            'font-mono tracking-wide',
+                            key.key_prefix && key.key_suffix ? 'text-muted' : 'opacity-60',
+                          )}
+                        >
+                          {key.key_prefix && key.key_suffix
+                            ? `${key.key_prefix}${KEY_MASK}${key.key_suffix}`
+                            : KEY_MASK}
+                        </code>
+                        {' · '}Created {fmt(key.created_at)} · Last used {key.last_used_at ? fmt(key.last_used_at) : 'never'} · Expires{' '}
                         {fmt(key.expires_at)}
                       </div>
                     </div>

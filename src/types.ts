@@ -56,6 +56,8 @@ export type View = 'chat' | 'pricing' | 'balance' | 'subscription' | 'docs' | 'u
 export interface ApiKeyItem {
   id: number;
   name: string;
+  key_prefix?: string | null;
+  key_suffix?: string | null;
   is_active: boolean;
   status: 'active' | 'expired' | 'inactive';
   last_used_at: string | null;
