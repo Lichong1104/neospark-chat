@@ -198,6 +198,33 @@ body {
   animation: fade-up 0.32s var(--ease-arrive) backwards;
 }
 
+/* Dialog arrival: the scrim settles while the panel lifts in — the one authored
+   moment on the Skill detail surface. */
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-scrim-in {
+  animation: scrim-in 0.2s ease-out both;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.animate-panel-in {
+  animation: panel-in 0.26s var(--ease-arrive) both;
+}
+
 /* Empty-state arrival: the promise line lifts through a mask, then the copy and
    the suggestion chips follow in a short stagger. Runs once per new chat. */
 @keyframes empty-title {

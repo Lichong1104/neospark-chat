@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, X } from 'lucide-react';
 import { useAuth } from './AuthContext';
 import Eyebrow from '../components/Eyebrow';
 import Turnstile, { isTurnstileEnabled } from '../components/Turnstile';
 import { emailLogin, googleLoginUrl, sendEmailCode } from '../lib/api';
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function GoogleMark() {
   return (
@@ -43,6 +46,41 @@ export default function LoginModal() {
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileReset, setTurnstileReset] = useState(0);
   const turnstileRequired = isTurnstileEnabled();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<() => void>(() => {});
+
+  // This dialog can open on top of another modal (the Skill detail panel), so
+  // it carries its own focus trap: Tab cycles inside the panel and Escape
+  // closes it, instead of the covered dialog intercepting either key.
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !panel.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [loginModalOpen]);
 
   if (!loginModalOpen) return null;
 
@@ -105,11 +143,15 @@ export default function LoginModal() {
     reset();
     closeLogin();
   };
+  closeRef.current = close;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="login-title">
       <button type="button" aria-label="Close" className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={close} />
-      <div className="relative max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl bg-surface p-5 shadow-panel sm:p-7">
+      <div
+        ref={panelRef}
+        className="relative max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl bg-surface p-5 shadow-panel sm:p-7"
+      >
         <button
           type="button"
           onClick={close}
@@ -120,7 +162,9 @@ export default function LoginModal() {
         </button>
 
         <Eyebrow>Sign in</Eyebrow>
-        <h2 className="mt-5 text-xl font-bold tracking-tight">Sign in to NeoSpark</h2>
+        <h2 id="login-title" className="mt-5 text-xl font-bold tracking-tight">
+          Sign in to NeoSpark
+        </h2>
         <p className="mt-1 text-sm text-muted">
           {step === 'email' ? 'Continue to the conversation platform to sync your Skills and history.' : `Code sent to ${email}`}
         </p>

@@ -32,6 +32,8 @@ export default {
       fontSize: {
         // 10px, for uppercase labels only. Everything else uses the Tailwind scale.
         micro: ['0.625rem', { lineHeight: '0.875rem' }],
+        // 11px meta line: ids, dates, chips — one step above micro.
+        meta: ['0.6875rem', { lineHeight: '1rem' }],
         // One step above 3xl, for the chat empty state and the billing price.
         display: ['2rem', { lineHeight: '2.25rem' }],
       },
