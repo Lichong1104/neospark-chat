@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  History,
   ImagePlus,
   Info,
   Loader2,
@@ -19,9 +20,9 @@ import {
 import PageShell from '../components/PageShell';
 import SkillDetailDialog from '../components/SkillDetailDialog';
 import { useAuth } from '../auth/AuthContext';
-import { deleteSkill, downloadSkillBundle, updateSkill, updateSkillImages, updateSkillStatus } from '../lib/api';
+import { deleteSkill, downloadSkillBundle, listMySkillSubmissions, updateSkill, updateSkillImages, updateSkillStatus } from '../lib/api';
 import { getFavorites, toggleFavorite } from '../lib/favorites';
-import type { Skill } from '../types';
+import type { Skill, SkillSubmissionItem, SkillSubmissionStatus } from '../types';
 import { cn } from '../lib/utils';
 
 const PLATFORM_BASE = 'https://useneospark.com';
@@ -36,6 +37,26 @@ function clientSkillName(skillId: string): string {
       .replace(/-{2,}/g, '-')
       .replace(/^-|-$/g, '') || 'skill';
   return `neospark-${slug}`;
+}
+
+const SUBMISSION_STATUS_STYLES: Record<SkillSubmissionStatus, string> = {
+  pending: 'bg-yellow/60 text-ink',
+  approved: 'bg-success-soft text-success',
+  rejected: 'bg-danger/5 text-danger',
+};
+
+const SUBMISSION_STATUS_LABELS: Record<SkillSubmissionStatus, string> = {
+  pending: 'In review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+};
+
+function formatDate(value: string | null): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'mine' | 'off' }) {
@@ -114,6 +135,27 @@ export default function SkillsPage({
   useEffect(() => {
     setFavorites(getFavorites(favKey));
   }, [favKey]);
+
+  // Uploaded Skills that are still in review (or were rejected) never show up
+  // in the market list above; this is where their owners find them.
+  const [submissions, setSubmissions] = useState<SkillSubmissionItem[]>([]);
+  useEffect(() => {
+    if (!user) {
+      setSubmissions([]);
+      return;
+    }
+    let cancelled = false;
+    listMySkillSubmissions()
+      .then((items) => {
+        if (!cancelled) setSubmissions(items);
+      })
+      .catch(() => {
+        /* Status list is supplementary; leave it empty if the call fails. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const starSkill = (id: string) => {
     const next = toggleFavorite(favKey, id);
@@ -338,6 +380,58 @@ export default function SkillsPage({
             </button>
           )}
         </div>
+
+        {user && submissions.length > 0 && (
+          <section
+            aria-labelledby="my-submissions-title"
+            className="mt-5 overflow-hidden rounded-2xl border border-line bg-surface shadow-card"
+          >
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3 sm:px-5">
+              <History className="h-4 w-4 flex-none text-muted-2" />
+              <h2 id="my-submissions-title" className="text-sm font-bold tracking-tight">
+                Your submissions
+              </h2>
+              <span className="rounded-full bg-line-soft px-2 py-0.5 font-mono text-micro font-bold text-muted-2">
+                {submissions.length}
+              </span>
+              <a
+                href={`${PLATFORM_BASE}/publish/`}
+                className="ml-auto text-xs font-semibold text-muted transition-colors hover:text-ink"
+              >
+                Upload another
+              </a>
+            </div>
+            <ul className="divide-y divide-line-soft">
+              {submissions.map((item) => (
+                <li key={item.id} className="px-4 py-3 sm:px-5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-bold">{item.name}</span>
+                        <span className="flex-none font-mono text-micro text-muted-2">v{item.version}</span>
+                      </div>
+                      <div className="truncate font-mono text-micro text-muted-2">
+                        {item.skill_id} · {item.execution_mode === 'subprocess' ? 'subprocess' : 'inline'}
+                      </div>
+                    </div>
+                    <span
+                      className={cn(
+                        'flex-none rounded-full px-2 py-0.5 text-micro font-bold uppercase tracking-wide',
+                        SUBMISSION_STATUS_STYLES[item.status],
+                      )}
+                    >
+                      {SUBMISSION_STATUS_LABELS[item.status]}
+                    </span>
+                    <span className="flex-none text-micro text-muted-2">{formatDate(item.created_at)}</span>
+                  </div>
+                  {item.status === 'rejected' && item.reject_reason && (
+                    <p className="mt-1.5 text-xs leading-relaxed text-danger">{item.reject_reason}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {filtered.length === 0 ? (
           <div className="mt-10 rounded-2xl border border-line bg-surface p-10 text-center shadow-card">

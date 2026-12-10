@@ -18,6 +18,21 @@ export interface Skill {
   installs?: number;
 }
 
+export type SkillSubmissionStatus = 'pending' | 'approved' | 'rejected';
+
+/** One of the signed-in user's own Skill uploads, from /skills/submissions/mine. */
+export interface SkillSubmissionItem {
+  id: number;
+  skill_id: string;
+  name: string;
+  description: string;
+  version: string;
+  execution_mode: string;
+  status: SkillSubmissionStatus;
+  reject_reason: string | null;
+  created_at: string | null;
+}
+
 export interface SkillReviewItem {
   id: number;
   user_id: number;
