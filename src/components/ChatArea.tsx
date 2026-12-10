@@ -443,18 +443,23 @@ export default function ChatArea({
     setQuoteMaxPerRun(0);
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      previewSkillPricing(skills.map((s) => s.id), model || undefined)
-        .then((preview) => {
-          if (cancelled || !preview) return;
+      // The batch endpoint takes at most 10 ids, so quote the catalogue in chunks.
+      const ids = skills.map((s) => s.id);
+      const chunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += 10) chunks.push(ids.slice(i, i + 10));
+      Promise.all(chunks.map((chunk) => previewSkillPricing(chunk, model || undefined)))
+        .then((previews) => {
+          if (cancelled) return;
           const map: Record<string, SkillPricingItem> = {};
-          for (const item of preview.skills) map[item.skill_id] = item;
-          quoteCacheRef.current = {
-            key: quoteKey,
-            quotes: map,
-            maxPerRun: preview.max_points_per_run,
-          };
+          let maxPerRun = 0;
+          for (const preview of previews) {
+            if (!preview) continue;
+            for (const item of preview.skills) map[item.skill_id] = item;
+            maxPerRun = Math.max(maxPerRun, preview.max_points_per_run);
+          }
+          quoteCacheRef.current = { key: quoteKey, quotes: map, maxPerRun };
           setSkillQuotes(map);
-          setQuoteMaxPerRun(preview.max_points_per_run);
+          setQuoteMaxPerRun(maxPerRun);
         })
         .catch(() => {
           /* Quotes are an enhancement; leave the picker unlabelled on failure. */
