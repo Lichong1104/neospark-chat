@@ -63,16 +63,20 @@ http.interceptors.response.use(
 
 /* --------------------------------------------------------------- auth -- */
 
-export async function sendEmailCode(email: string): Promise<void> {
-  await http.post('/auth/email/send-code', { email, turnstile_token: null });
+export async function sendEmailCode(email: string, turnstileToken?: string | null): Promise<void> {
+  await http.post('/auth/email/send-code', { email, turnstile_token: turnstileToken ?? null });
 }
 
-export async function emailLogin(email: string, code: string): Promise<void> {
+export async function emailLogin(
+  email: string,
+  code: string,
+  turnstileToken?: string | null,
+): Promise<void> {
   await http.post('/auth/email/login', {
     email,
     code,
     referral_code: null,
-    turnstile_token: null,
+    turnstile_token: turnstileToken ?? null,
   });
   await mintAccessToken();
 }

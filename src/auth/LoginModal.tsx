@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, X } from 'lucide-react';
 import { useAuth } from './AuthContext';
 import Eyebrow from '../components/Eyebrow';
+import Turnstile, { isTurnstileEnabled } from '../components/Turnstile';
 import { emailLogin, googleLoginUrl, sendEmailCode } from '../lib/api';
 
 function GoogleMark() {
@@ -39,14 +40,24 @@ export default function LoginModal() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const turnstileRequired = isTurnstileEnabled();
 
   if (!loginModalOpen) return null;
+
+  // Turnstile tokens are single-use: drop the old one and force a fresh challenge.
+  const bumpTurnstile = () => {
+    setTurnstileToken(null);
+    setTurnstileReset((n) => n + 1);
+  };
 
   const reset = () => {
     setStep('email');
     setEmail('');
     setCode('');
     setError(null);
+    bumpTurnstile();
   };
 
   const google = () => {
@@ -57,13 +68,16 @@ export default function LoginModal() {
 
   const send = async () => {
     if (!email.includes('@') || busy) return;
+    if (turnstileRequired && !turnstileToken) return;
     setError(null);
     setBusy(true);
     try {
-      await sendEmailCode(email.trim());
+      await sendEmailCode(email.trim(), turnstileToken);
+      bumpTurnstile();
       setStep('code');
     } catch (e) {
       setError(errMsg(e));
+      bumpTurnstile();
     } finally {
       setBusy(false);
     }
@@ -71,15 +85,17 @@ export default function LoginModal() {
 
   const verify = async () => {
     if (code.trim().length < 4 || busy) return;
+    if (turnstileRequired && !turnstileToken) return;
     setError(null);
     setBusy(true);
     try {
-      await emailLogin(email.trim(), code.trim());
+      await emailLogin(email.trim(), code.trim(), turnstileToken);
       await refresh();
       reset();
       closeLogin();
     } catch (e) {
       setError(errMsg(e));
+      bumpTurnstile();
     } finally {
       setBusy(false);
     }
@@ -135,10 +151,11 @@ export default function LoginModal() {
               autoFocus
               className="min-h-11 w-full rounded-xl border border-line bg-paper px-4 py-3 text-base transition-colors focus:border-ink"
             />
+            <Turnstile onToken={setTurnstileToken} resetSignal={turnstileReset} />
             <button
               type="button"
               onClick={send}
-              disabled={busy || !email.includes('@')}
+              disabled={busy || !email.includes('@') || (turnstileRequired && !turnstileToken)}
               className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-ink py-3 text-sm font-semibold text-surface shadow-[0_1px_2px_rgba(10,10,10,.16),0_10px_22px_-10px_rgba(10,10,10,.5)] transition-opacity disabled:opacity-40"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -158,10 +175,11 @@ export default function LoginModal() {
               autoFocus
               className="min-h-11 w-full rounded-xl border border-line bg-paper px-4 py-3 text-center font-mono text-lg tracking-[0.4em] transition-colors focus:border-ink"
             />
+            <Turnstile onToken={setTurnstileToken} resetSignal={turnstileReset} />
             <button
               type="button"
               onClick={verify}
-              disabled={busy || code.trim().length < 4}
+              disabled={busy || code.trim().length < 4 || (turnstileRequired && !turnstileToken)}
               className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-ink py-3 text-sm font-semibold text-surface shadow-[0_1px_2px_rgba(10,10,10,.16),0_10px_22px_-10px_rgba(10,10,10,.5)] transition-opacity disabled:opacity-40"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
