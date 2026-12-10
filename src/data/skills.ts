@@ -14,6 +14,7 @@ export const SKILLS: Skill[] = [
 
 export const MODELS: ModelOption[] = [
   { id: 'anthropic:claude-opus-5', label: 'Claude Opus 5', supportsThinking: true },
+  { id: 'anthropic:claude-opus-5-5', label: 'Claude Opus 5.5', supportsThinking: true },
   { id: 'openai:gpt-6-astra', label: 'GPT-6 Astra', supportsThinking: true },
   { id: 'deepseek:deepseek-flash', label: 'DeepSeek 4.1 Flash', supportsThinking: true },
 ];
