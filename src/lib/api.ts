@@ -1,6 +1,6 @@
 import axios, { AxiosHeaders } from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
-import type { ApiKeyListData, BalanceInfo, BillingState, ConfirmPrompt, CreatedApiKey, CreatorAccount, CreatorLedgerEntry, MediaBlock, ModelOption, PlanStep, PointTransaction, Session, Skill, SkillBilling, SkillInvocationDetail, SkillPricingPreview, SkillReviewsSummary, ThinkingDepth, UserInfo } from '../types';
+import type { ApiKeyListData, Attachment, BalanceInfo, BillingState, ConfirmPrompt, CreatedApiKey, CreatorAccount, CreatorLedgerEntry, MediaBlock, ModelOption, PlanStep, PointTransaction, Session, Skill, SkillBilling, SkillInvocationDetail, SkillPricingPreview, SkillReviewsSummary, SkillSubmissionItem, ThinkingDepth, UserInfo } from '../types';
 import { emojiFor } from '../data/skills';
 
 const API_BASE =
@@ -173,6 +173,12 @@ export async function listSkills(): Promise<Skill[]> {
   const res = (await http.get('/agents/skills')) as unknown;
   const arr = Array.isArray(res) ? (res as BackendSkill[]) : (res as { data?: BackendSkill[] })?.data;
   return (arr ?? []).map(toSkill);
+}
+
+/** The signed-in user's own Skill submissions, newest first (backend caps at 50). */
+export async function listMySkillSubmissions(): Promise<SkillSubmissionItem[]> {
+  const res = (await http.get('/skills/submissions/mine')) as { items?: SkillSubmissionItem[] };
+  return res?.items ?? [];
 }
 
 /* ------------------------------------------------------- skill pricing -- */
@@ -711,11 +717,12 @@ export async function chatStream(
     sessionId?: string | null;
     model?: string;
     thinkingDepth?: ThinkingDepth | null;
+    attachments?: Attachment[];
   },
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const { skillIds, message, sessionId, model, thinkingDepth } = params;
+  const { skillIds, message, sessionId, model, thinkingDepth, attachments } = params;
   const isMulti = skillIds.length > 1;
   const path = isMulti ? '/agents/chat/multi/stream' : '/agents/chat/stream';
   const body: Record<string, unknown> = isMulti
@@ -723,6 +730,11 @@ export async function chatStream(
     : { skill_id: skillIds[0], message };
   if (sessionId) body.session_id = sessionId;
   if (model) body.model_override = model;
+  // Images go as structured attachments so the model sees real image input.
+  const imageAttachments = (attachments ?? [])
+    .filter((a) => a.type === 'image' && a.uploadId)
+    .map((a) => ({ upload_id: a.uploadId, name: a.name }));
+  if (imageAttachments.length) body.attachments = imageAttachments;
   // Omitted entirely means "use the model default", which is not the same as
   // the backend's low/medium/high values — send it only when the user picked one.
   if (thinkingDepth) body.thinking_depth = thinkingDepth;

@@ -363,6 +363,7 @@ export default function ChatPage() {
             sessionId: requestSessionId,
             model: requestModel || undefined,
             thinkingDepth: requestDepth,
+            attachments,
           },
           {
             onText: (t) => {
