@@ -150,11 +150,6 @@ export default function ChatPage() {
     }
   }, []);
 
-  // Entering the chat requires a login — otherwise pop the login dialog.
-  useEffect(() => {
-    if (!isLoading && !user) openLogin();
-  }, [isLoading, user, openLogin]);
-
   const cancelStream = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -475,6 +470,13 @@ export default function ChatPage() {
     if (p.startsWith('/api-keys')) return 'api-keys';
     return 'chat';
   })();
+
+  // Entering the chat requires a login — otherwise pop the login dialog. Public
+  // views (Skills, Docs, Pricing…) stay readable to guests, so share links like
+  // /skills?skill=<id> can reach the detail dialog.
+  useEffect(() => {
+    if (!isLoading && !user && view === 'chat') openLogin();
+  }, [isLoading, user, openLogin, view]);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
