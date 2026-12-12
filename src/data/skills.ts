@@ -20,6 +20,7 @@ export const MODELS: ModelOption[] = [
   { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', supportsThinking: true },
   { id: 'gemini:gemini-4-neon', label: 'Gemini 4 Neon', supportsThinking: true },
   { id: 'deepseek:deepseek-flash', label: 'DeepSeek 4.1 Flash', supportsThinking: true },
+  { id: 'deepseek:deepseek-v4-pro', label: 'DeepSeek V4 Pro', supportsThinking: true },
 ];
 
 // Emoji per skill id, so skills fetched from the backend get the same warm
