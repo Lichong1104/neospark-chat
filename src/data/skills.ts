@@ -16,6 +16,8 @@ export const MODELS: ModelOption[] = [
   { id: 'anthropic:claude-opus-5', label: 'Claude Opus 5', supportsThinking: true },
   { id: 'anthropic:claude-opus-5-5', label: 'Claude Opus 5.5', supportsThinking: true },
   { id: 'openai:gpt-6-astra', label: 'GPT-6 Astra', supportsThinking: true },
+  { id: 'gemini:gemini-4-carbon', label: 'Gemini 4 Carbon', supportsThinking: true },
+  { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', supportsThinking: true },
   { id: 'gemini:gemini-4-neon', label: 'Gemini 4 Neon', supportsThinking: true },
   { id: 'deepseek:deepseek-flash', label: 'DeepSeek 4.1 Flash', supportsThinking: true },
 ];
