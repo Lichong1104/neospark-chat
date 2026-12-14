@@ -18,7 +18,7 @@ import type { ShareStatus } from '../lib/api';
 import type { Attachment, MediaBlock, Message, Session, SkillBilling, SkillPricingPreview, ThinkingDepth, View } from '../types';
 import { uid } from '../lib/utils';
 
-const DEFAULT_MODEL = 'anthropic:claude-opus-5';
+const DEFAULT_MODEL = 'deepseek:deepseek-flash';
 
 function buildMessageWithAttachments(text: string, attachments: Attachment[]): string {
   const refs = attachments
