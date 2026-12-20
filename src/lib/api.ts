@@ -91,13 +91,27 @@ export async function getMe(): Promise<UserInfo> {
   return fetchMe();
 }
 
-/** Update the signed-in user's display name / avatar. */
+/** Update the signed-in user's display name / avatar / bio. */
 export async function updateProfile(body: {
   name?: string | null;
   avatar_url?: string | null;
+  bio?: string | null;
 }): Promise<UserInfo | null> {
   const res = (await http.patch('/auth/me', body)) as { data?: UserInfo };
   return res?.data ?? null;
+}
+
+/** Disconnect a linked social account; returns the updated user. */
+export async function disconnectSocial(provider: string): Promise<UserInfo | null> {
+  const res = (await http.delete(`/auth/social/${provider}`)) as { data?: UserInfo };
+  return res?.data ?? null;
+}
+
+/** Browser navigation URL that starts the OAuth connect flow for a provider. */
+export function socialConnectUrl(provider: string): string {
+  const next = `${window.location.origin}/user`;
+  const params = new URLSearchParams({ next });
+  return `${API_BASE}/auth/social/${provider}/connect?${params.toString()}`;
 }
 
 /** Upload an image to storage and return its absolute URL (used for avatars). */

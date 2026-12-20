@@ -1,10 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Coins, Loader2, LogOut, Pencil, Snowflake, Tag, X } from 'lucide-react';
+import { Camera, Check, Coins, ExternalLink, Loader2, LogOut, Pencil, Snowflake, Tag, X } from 'lucide-react';
 import { toast } from 'sonner';
 import PageShell from '../components/PageShell';
 import { useAuth } from '../auth/AuthContext';
-import { getBalance, getBillingState, updateProfile, uploadAvatar } from '../lib/api';
+import { disconnectSocial, getBalance, getBillingState, socialConnectUrl, updateProfile, uploadAvatar } from '../lib/api';
 import type { BalanceInfo, BillingState } from '../types';
+
+const SOCIAL_PROVIDERS = [
+  { id: 'github', label: 'GitHub' },
+  { id: 'x', label: 'X' },
+  { id: 'linkedin', label: 'LinkedIn' },
+] as const;
+
+const PROVIDER_LABELS: Record<string, string> = {
+  github: 'GitHub',
+  x: 'X',
+  linkedin: 'LinkedIn',
+};
+
+const SOCIAL_ERRORS: Record<string, string> = {
+  login_required: 'Sign in first to connect a social account.',
+  provider_not_configured: 'That social provider is not available yet.',
+  invalid_state: 'The connection request expired. Please try again.',
+  social_oauth_denied: 'You cancelled the connection.',
+  social_connect_failed: 'Could not connect that account. Please try again.',
+};
 
 function fmtDate(value: string | null | undefined): string {
   if (!value) return '—';
@@ -31,6 +51,24 @@ export default function UserPage({ onBack, onOpenNav }: { onBack: () => void; on
   const [savingName, setSavingName] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const [editingBio, setEditingBio] = useState(false);
+  const [bioDraft, setBioDraft] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+  const [busyProvider, setBusyProvider] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const social = params.get('social');
+    const error = params.get('error');
+    if (!social && !error) return;
+    if (social) {
+      toast.success(`${PROVIDER_LABELS[social] ?? social} connected`);
+      void refresh();
+    } else if (error) {
+      toast.error(SOCIAL_ERRORS[error] ?? 'Could not connect that account.');
+    }
+    window.history.replaceState({}, '', window.location.pathname);
+  }, [refresh]);
 
   useEffect(() => {
     if (!user) return;
@@ -79,6 +117,41 @@ export default function UserPage({ onBack, onOpenNav }: { onBack: () => void; on
       setUploadingAvatar(false);
     }
   };
+
+  const startEditBio = () => {
+    setBioDraft(user?.bio ?? '');
+    setEditingBio(true);
+  };
+
+  const saveBio = async () => {
+    const next = bioDraft.trim();
+    setSavingBio(true);
+    try {
+      await updateProfile({ bio: next });
+      await refresh();
+      toast.success(next ? 'Bio updated' : 'Bio cleared');
+      setEditingBio(false);
+    } catch {
+      toast.error('Could not update your bio');
+    } finally {
+      setSavingBio(false);
+    }
+  };
+
+  const disconnect = async (provider: string) => {
+    setBusyProvider(provider);
+    try {
+      await disconnectSocial(provider);
+      await refresh();
+      toast.success('Account disconnected');
+    } catch {
+      toast.error('Could not disconnect that account');
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
+  const socialLinks = user?.social_links ?? [];
 
   const detail = (label: string, value: string) => (
     <div className="flex items-center justify-between gap-4 border-b border-line-soft px-4 py-3 last:border-b-0">
@@ -180,6 +253,123 @@ export default function UserPage({ onBack, onOpenNav }: { onBack: () => void; on
                   <span>User #{user.id}</span>
                 </div>
               </div>
+            </div>
+
+            {/* Bio */}
+            <div className="mt-6 rounded-2xl border border-line bg-surface p-5 shadow-card">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-muted-2">Bio</h2>
+                {!editingBio && (
+                  <button
+                    type="button"
+                    onClick={startEditBio}
+                    className="flex min-h-8 items-center gap-1.5 rounded-full border border-line px-3 text-xs font-semibold text-muted-2 transition-colors hover:border-ink hover:text-ink"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit
+                  </button>
+                )}
+              </div>
+              {editingBio ? (
+                <div className="mt-3">
+                  <textarea
+                    value={bioDraft}
+                    onChange={(event) => setBioDraft(event.target.value)}
+                    maxLength={600}
+                    rows={3}
+                    autoFocus
+                    placeholder="Tell creators and users a bit about yourself."
+                    className="w-full resize-y rounded-xl border border-line bg-surface px-3 py-2 text-sm leading-relaxed transition-colors focus:border-ink"
+                  />
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <span className="text-xs text-muted-2">{bioDraft.length}/600</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingBio(false)}
+                        disabled={savingBio}
+                        className="min-h-9 rounded-full border border-line px-3.5 py-1.5 text-xs font-semibold text-muted-2 transition-colors hover:text-ink disabled:opacity-60"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void saveBio()}
+                        disabled={savingBio}
+                        className="flex min-h-9 items-center gap-1.5 rounded-full bg-ink px-3.5 py-1.5 text-xs font-semibold text-surface transition-opacity hover:opacity-90 disabled:opacity-60"
+                      >
+                        {savingBio && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className={`mt-2 whitespace-pre-line text-sm leading-relaxed ${user.bio ? 'text-ink' : 'text-muted-2'}`}>
+                  {user.bio || 'No bio yet. Connect a social account below to import one automatically.'}
+                </p>
+              )}
+            </div>
+
+            {/* Connected accounts */}
+            <h2 className="mt-8 text-lg font-bold tracking-[-0.02em]">Connected accounts</h2>
+            <p className="mt-1 text-sm text-muted">Link a social account to import your bio, name and avatar automatically.</p>
+            <div className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+              {SOCIAL_PROVIDERS.map((provider) => {
+                const link = socialLinks.find((item) => item.provider === provider.id);
+                const busy = busyProvider === provider.id;
+                const handle = link?.username ? `@${link.username}` : link?.name ?? provider.label;
+                return (
+                  <div
+                    key={provider.id}
+                    className="flex items-center justify-between gap-4 border-b border-line-soft px-4 py-3 last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold">{provider.label}</div>
+                      {link ? (
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-2">
+                          <span className="truncate">
+                            {link.name && link.username ? `${link.name} · ${handle}` : handle}
+                          </span>
+                          {link.profile_url && (
+                            <a
+                              href={link.profile_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex flex-none items-center gap-0.5 text-muted transition-colors hover:text-ink"
+                            >
+                              View
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-xs text-muted-2">Not connected</div>
+                      )}
+                    </div>
+                    {link ? (
+                      <button
+                        type="button"
+                        onClick={() => void disconnect(provider.id)}
+                        disabled={busy}
+                        className="flex min-h-9 flex-none items-center rounded-full border border-line px-3.5 py-1.5 text-xs font-semibold text-muted-2 transition-colors hover:border-danger/40 hover:text-danger disabled:opacity-60"
+                      >
+                        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Disconnect'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.location.href = socialConnectUrl(provider.id);
+                        }}
+                        className="min-h-9 flex-none rounded-full bg-ink px-3.5 py-1.5 text-xs font-semibold text-surface transition-opacity hover:opacity-90"
+                      >
+                        Connect
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             {/* Account details */}

@@ -255,14 +255,25 @@ export interface Session {
   updatedAt: number;
 }
 
+export interface SocialLink {
+  provider: string;
+  username?: string | null;
+  name?: string | null;
+  profile_url?: string | null;
+  avatar_url?: string | null;
+  connected_at?: string | null;
+}
+
 export interface UserInfo {
   id: number;
   email: string;
   name: string | null;
   avatar_url: string | null;
+  bio?: string | null;
   balance: number;
   is_admin: boolean;
   created_at?: string | null;
+  social_links?: SocialLink[];
 }
 
 /** Stripe subscription state from GET /billing/state. */
