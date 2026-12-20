@@ -1,3 +1,24 @@
+/** Full detail-page content stored on a Skill, same shape as skillhub's SkillDetail. */
+export interface SkillDetail {
+  output?: string;
+  tags?: string[];
+  headline?: string;
+  subheadline?: string;
+  galleryCaption?: string;
+  features?: { title: string; body: string }[];
+  whatCanCreate?: { bullets: string[] };
+  examples?: { prompt: string; image?: string; format?: string; meta?: string }[];
+  exampleRun?: { ask: string; note?: string; image?: string };
+  useCases?: { title: string; body: string; image?: string }[];
+  howTo?: { title: string; body: string; image?: string }[];
+  inputsOutputs?: { give?: string[]; get?: string[] };
+  specs?: { label: string; value: string }[];
+  changelog?: { version: string; date?: string; title: string; items: string[] }[];
+  usageRules?: { title: string; body: string }[];
+  faq?: { q: string; a: string }[];
+  author?: { name?: string; bio?: string; links?: string[]; profileUrl?: string };
+}
+
 export interface Skill {
   id: string;
   name: string;
@@ -10,6 +31,11 @@ export interface Skill {
   preview?: string | null;
   previews?: string[];
   executionMode?: string;
+  /** Market projection fields. */
+  output?: string;
+  category?: string;
+  /** Detail-page content (headline, features, use cases, FAQ…). */
+  detail?: SkillDetail | null;
   /** Real rating aggregates; null/0 when nobody has rated it yet. */
   ratingAvg?: number | null;
   ratingCount?: number;

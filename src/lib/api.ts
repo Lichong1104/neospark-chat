@@ -1,6 +1,6 @@
 import axios, { AxiosHeaders } from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
-import type { ApiKeyListData, Attachment, BalanceInfo, BillingState, ConfirmPrompt, CreatedApiKey, CreatorAccount, CreatorLedgerEntry, MediaBlock, ModelOption, PlanStep, PointTransaction, Session, Skill, SkillBilling, SkillInvocationDetail, SkillPricingPreview, SkillReviewsSummary, SkillSubmissionItem, ThinkingDepth, UserInfo } from '../types';
+import type { ApiKeyListData, Attachment, BalanceInfo, BillingState, ConfirmPrompt, CreatedApiKey, CreatorAccount, CreatorLedgerEntry, MediaBlock, ModelOption, PlanStep, PointTransaction, Session, Skill, SkillBilling, SkillDetail, SkillInvocationDetail, SkillPricingPreview, SkillReviewsSummary, SkillSubmissionItem, ThinkingDepth, UserInfo } from '../types';
 import { emojiFor } from '../data/skills';
 
 const API_BASE =
@@ -159,6 +159,9 @@ interface BackendSkill {
   execution_mode?: string;
   preview?: string | null;
   previews?: string[] | null;
+  output?: string;
+  category?: string;
+  detail?: SkillDetail | null;
   rating_avg?: number | null;
   rating_count?: number;
   comment_count?: number;
@@ -176,6 +179,9 @@ function toSkill(s: BackendSkill): Skill {
     executionMode: s.execution_mode,
     preview: s.preview ?? s.previews?.[0] ?? null,
     previews: s.previews ?? (s.preview ? [s.preview] : []),
+    output: s.output,
+    category: s.category,
+    detail: s.detail ?? null,
     ratingAvg: s.rating_avg ?? null,
     ratingCount: s.rating_count ?? 0,
     commentCount: s.comment_count ?? 0,
@@ -281,10 +287,16 @@ export async function downloadSkillBundle(
   })) as unknown as Blob;
 }
 
-/** Rename / re-describe a skill. Owner or admin only (403 otherwise). */
+/** Rename / re-describe a skill, or update its output, category and detail page. Owner or admin only. */
 export async function updateSkill(
   skillId: string,
-  body: { name?: string; description?: string },
+  body: {
+    name?: string;
+    description?: string;
+    output?: string;
+    category?: string;
+    detail?: SkillDetail | null;
+  },
 ): Promise<void> {
   await http.patch(`/agents/skills/${encodeURIComponent(skillId)}`, body);
 }

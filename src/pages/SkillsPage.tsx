@@ -1,26 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   BookOpen,
-  Check,
   Copy,
   Download,
   ExternalLink,
   History,
-  ImagePlus,
   Info,
   Loader2,
   Pencil,
   Search,
   Star,
-  Trash2,
   X,
 } from 'lucide-react';
 import PageShell from '../components/PageShell';
 import SkillDetailDialog from '../components/SkillDetailDialog';
+import SkillEditorDialog from '../components/SkillEditorDialog';
 import { useAuth } from '../auth/AuthContext';
-import { deleteSkill, downloadSkillBundle, listMySkillSubmissions, updateSkill, updateSkillImages, updateSkillStatus } from '../lib/api';
+import { downloadSkillBundle, listMySkillSubmissions } from '../lib/api';
 import { getFavorites, toggleFavorite } from '../lib/favorites';
 import type { Skill, SkillSubmissionItem, SkillSubmissionStatus } from '../types';
 import { cn } from '../lib/utils';
@@ -178,18 +176,9 @@ export default function SkillsPage({
     }
   };
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [active, setActive] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [toggling, setToggling] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [guideSkill, setGuideSkill] = useState<Skill | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
-  const imageInputRef = useRef<HTMLInputElement>(null);
 
   const myId = user?.id ?? null;
   const isMine = (skill: Skill) => myId != null && skill.ownerId != null && skill.ownerId === myId;
@@ -213,89 +202,11 @@ export default function SkillsPage({
   }, [ordered, query]);
 
   const openEditor = (skill: Skill) => {
-    setName(skill.name);
-    setDescription(skill.description ?? '');
-    setActive(skill.isActive ?? true);
-    setConfirmDelete(false);
     setEditingId(skill.id);
   };
 
   const closeEditor = () => {
     setEditingId(null);
-    setConfirmDelete(false);
-  };
-
-  useEffect(() => {
-    if (!editingId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeEditor();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [editingId]);
-
-  const saveEdits = async () => {
-    if (!editingSkill) return;
-    const nextName = name.trim();
-    if (!nextName) {
-      toast.error('Skill name cannot be empty');
-      return;
-    }
-    setSaving(true);
-    try {
-      await updateSkill(editingSkill.id, { name: nextName, description: description.trim() });
-      toast.success('Skill updated');
-      onSkillsChanged();
-      closeEditor();
-    } catch {
-      toast.error('Could not save the skill');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const toggleActive = async () => {
-    if (!editingSkill) return;
-    setToggling(true);
-    try {
-      await updateSkillStatus(editingSkill.id, !active);
-      setActive((v) => !v);
-      toast.success(active ? 'Skill disabled' : 'Skill enabled');
-      onSkillsChanged();
-    } catch {
-      toast.error('Could not change the skill status');
-    } finally {
-      setToggling(false);
-    }
-  };
-
-  const uploadImages = async (files: File[]) => {
-    if (!editingSkill || files.length === 0) return;
-    setUploading(true);
-    try {
-      await updateSkillImages(editingSkill.id, files);
-      toast.success('Preview images updated');
-      onSkillsChanged();
-    } catch {
-      toast.error('Could not upload the preview images');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const removeSkill = async () => {
-    if (!editingSkill) return;
-    setDeleting(true);
-    try {
-      await deleteSkill(editingSkill.id);
-      toast.success('Skill deleted');
-      closeEditor();
-      onSkillsChanged();
-    } catch {
-      toast.error('Could not delete the skill');
-    } finally {
-      setDeleting(false);
-    }
   };
 
   // The bundle carries a key scoped to this one Skill plus the Claude Code /
@@ -540,147 +451,14 @@ export default function SkillsPage({
         />
       )}
 
-      {/* Editor dialog */}
       {editingSkill && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <button type="button" aria-label="Close" className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={closeEditor} />
-          <div className="relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-surface shadow-panel" role="dialog" aria-modal="true">
-            <div className="flex items-center gap-2 border-b border-line-soft px-5 py-3.5">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-bold tracking-tight">{editingSkill.name}</div>
-                <div className="truncate font-mono text-micro text-muted-2">{editingSkill.id}</div>
-              </div>
-              <Badge tone={isMine(editingSkill) ? 'mine' : 'neutral'}>{isMine(editingSkill) ? 'Yours' : 'Admin'}</Badge>
-              <button
-                type="button"
-                onClick={closeEditor}
-                className="flex h-9 w-9 flex-none items-center justify-center rounded-md text-muted-2 transition-colors hover:bg-paper hover:text-ink"
-                title="Close"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              <div>
-                <div className="mb-1.5 text-xs font-bold uppercase tracking-[0.12em] text-muted-2">Preview images</div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {(editingSkill.previews ?? []).map((src) => (
-                    <img key={src} src={src} alt="" className="h-16 w-24 rounded-lg border border-line object-cover" />
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => imageInputRef.current?.click()}
-                    disabled={uploading}
-                    className="flex h-16 w-24 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line text-muted-2 transition-colors hover:border-ink hover:text-ink disabled:opacity-60"
-                  >
-                    {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
-                    <span className="text-micro font-bold">{uploading ? 'Uploading' : 'Replace'}</span>
-                  </button>
-                  <input
-                    ref={imageInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    className="hidden"
-                    onChange={(event) => {
-                      const files = Array.from(event.target.files ?? []);
-                      event.target.value = '';
-                      void uploadImages(files);
-                    }}
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-muted-2">Selecting images replaces the current set; the first one becomes the cover.</p>
-              </div>
-
-              <label className="block">
-                <span className="mb-1 block text-xs font-bold uppercase tracking-[0.12em] text-muted-2">Name</span>
-                <input
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  className="min-h-10 w-full rounded-lg border border-line bg-surface px-3 py-2 text-base font-semibold focus:border-ink sm:text-sm"
-                />
-              </label>
-
-              <label className="block">
-                <span className="mb-1 block text-xs font-bold uppercase tracking-[0.12em] text-muted-2">Description</span>
-                <textarea
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  rows={4}
-                  className="w-full resize-none rounded-lg border border-line bg-surface px-3 py-2 text-base leading-relaxed focus:border-ink sm:text-sm"
-                />
-              </label>
-
-              <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold">{active ? 'Enabled' : 'Disabled'}</div>
-                  <div className="text-xs text-muted-2">
-                    {active ? 'Visible in the market and selectable in chat.' : 'Hidden from everyone except you.'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void toggleActive()}
-                  disabled={toggling}
-                  className={cn(
-                    'flex min-h-9 flex-none items-center gap-1 rounded-full px-3 py-1 text-xs font-bold transition-colors disabled:opacity-60',
-                    active ? 'bg-line-soft text-ink' : 'bg-ink text-surface',
-                  )}
-                >
-                  {toggling ? <Loader2 className="h-3 w-3 animate-spin" /> : active ? null : <Check className="h-3 w-3" />}
-                  {active ? 'Disable' : 'Enable'}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-2 border-t border-line-soft px-5 py-3">
-              <button
-                type="button"
-                onClick={() => void saveEdits()}
-                disabled={saving}
-                className="flex min-h-10 w-full items-center justify-center gap-2 rounded-full bg-ink py-2.5 text-sm font-bold text-surface transition-transform hover:-translate-y-0.5 disabled:opacity-60"
-              >
-                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Save changes
-              </button>
-              {!confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="flex min-h-9 w-full items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-bold text-danger transition-colors hover:bg-danger/5"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete skill
-                </button>
-              ) : (
-                <div className="rounded-xl border border-danger/30 bg-danger/5 p-3">
-                  <p className="text-xs font-semibold text-ink">
-                    Delete “{editingSkill.name}”? It disappears for every user and cannot be recovered.
-                  </p>
-                  <div className="mt-2 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="min-h-9 rounded-full px-3 py-1 text-xs font-bold text-muted transition-colors hover:text-ink"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void removeSkill()}
-                      disabled={deleting}
-                      className="flex min-h-9 items-center gap-1.5 rounded-full bg-danger px-3 py-1 text-xs font-bold text-surface disabled:opacity-60"
-                    >
-                      {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <SkillEditorDialog
+          key={editingSkill.id}
+          skill={editingSkill}
+          badge={isMine(editingSkill) ? 'Yours' : 'Admin'}
+          onClose={closeEditor}
+          onChanged={onSkillsChanged}
+        />
       )}
 
       {guideOpen && (
