@@ -85,6 +85,43 @@ const earningStatusLabel = (status: string): string => {
   return status;
 };
 
+function TransactionDetails({ details }: { details?: Record<string, unknown> | null }) {
+  if (!details || typeof details !== 'object') return null;
+  if (typeof details.invocation_id !== 'number') return null;
+  const num = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const str = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value : undefined;
+  const failed = str(details.status) === 'failed';
+  const refunded = num(details.refunded_credits);
+  const parts: string[] = [];
+  if (str(details.model)) parts.push(`Model ${str(details.model)}`);
+  parts.push(`Skill fee ${num(details.skill_fee_credits).toLocaleString('en-US')}`);
+  parts.push(
+    `Tokens ${num(details.token_credits).toLocaleString('en-US')} (in ${num(details.input_tokens).toLocaleString('en-US')} / out ${num(details.output_tokens).toLocaleString('en-US')})`,
+  );
+  parts.push(
+    `Assets ${num(details.asset_credits).toLocaleString('en-US')} (${num(details.asset_item_count)})`,
+  );
+  if (refunded > 0) parts.push(`Refunded ${refunded.toLocaleString('en-US')}`);
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-muted-2">
+      <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+        <span className="font-medium text-ink-2">Run #{details.invocation_id}</span>
+        {parts.map((part) => (
+          <span key={part}>{part}</span>
+        ))}
+        {failed ? (
+          <span className="font-semibold text-danger">
+            failed{str(details.error_code) ? ` (${str(details.error_code)})` : ''} · net charge 0
+          </span>
+        ) : null}
+      </div>
+      {str(details.request_id) ? <div>Request {str(details.request_id)}</div> : null}
+    </div>
+  );
+}
+
 function SpendTable({ title, rows, empty }: { title: string; rows: SpendRow[]; empty: string }) {
   return (
     <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
@@ -770,6 +807,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                                 ? ` · ${new Date(t.created_at).toLocaleString('en-US')}`
                                 : ''}
                             </div>
+                            <TransactionDetails details={t.details} />
                           </div>
                           <div
                             className={`flex-none text-sm font-bold ${isCredit ? 'text-success' : 'text-ink'}`}

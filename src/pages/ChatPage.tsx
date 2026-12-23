@@ -13,12 +13,28 @@ import UserPage from './UserPage';
 import SkillsPage from './SkillsPage';
 import ApiKeysPage from './ApiKeysPage';
 import { MODELS, SKILLS } from '../data/skills';
-import { chatStream, deleteSession, getSessionMessages, getShareStatus, listModels, listSessions, listSkills, pinSession, previewSkillPricing, renameSession, setShareIndexing, shareSession, unshareSession } from '../lib/api';
+import { chatStream, deleteSession, extractApiError, getSessionMessages, getShareStatus, listModels, listSessions, listSkills, pinSession, previewSkillPricing, renameSession, setShareIndexing, shareSession, unshareSession } from '../lib/api';
 import type { ShareStatus } from '../lib/api';
 import type { Attachment, MediaBlock, Message, Session, SkillBilling, SkillPricingPreview, ThinkingDepth, View } from '../types';
 import { uid } from '../lib/utils';
 
 const DEFAULT_MODEL = 'deepseek:deepseek-flash';
+
+export const INSUFFICIENT_CREDITS_CONTENT =
+  'You do not have enough credits to run this Skill. Top up your balance to continue.\n\n[Top up now](/pricing)';
+
+function notifyBalanceChanged(balance?: number | null): void {
+  window.dispatchEvent(
+    new CustomEvent('neospark:balance-changed', {
+      detail: { balance: typeof balance === 'number' ? balance : undefined },
+    }),
+  );
+}
+
+function friendlyErrorContent(message: string, code?: string): string {
+  if (code === 'insufficient_points') return INSUFFICIENT_CREDITS_CONTENT;
+  return message;
+}
 
 function buildMessageWithAttachments(text: string, attachments: Attachment[]): string {
   const refs = attachments
@@ -349,6 +365,11 @@ export default function ChatPage() {
       const patch = (extra: Partial<Message>) => {
         setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, ...extra } : m)));
       };
+      const applyBilling = (billing?: SkillBilling | null) => {
+        if (!billing) return;
+        patch({ billing });
+        if (typeof billing.balance_after === 'number') notifyBalanceChanged(billing.balance_after);
+      };
 
       try {
         const sessionId = await chatStream(
@@ -372,10 +393,13 @@ export default function ChatPage() {
             onDone: (payload) => {
               // Fall back to the assembled content only when nothing else arrived.
               if (payload.content && !acc && media.length === 0) acc = payload.content;
-              if (payload.billing) patch({ billing: payload.billing });
+              applyBilling(payload.billing);
             },
-            onError: (msg) => {
-              if (!acc) acc = `Error: ${msg}`;
+            onError: (msg, info) => {
+              applyBilling(info?.billing);
+              const text = friendlyErrorContent(msg, info?.code);
+              if (info?.code === 'insufficient_points') toast('Not enough credits — top up to continue');
+              acc = acc ? `${acc}\n\n${text}` : text;
             },
             onConfirm: (prompt) => {
               patch({ confirm: prompt });
@@ -398,13 +422,16 @@ export default function ChatPage() {
         }
       } catch (e) {
         if (controller.signal.aborted) return;
-        const msg = (e as Error).message || 'Request failed';
-        patch({ content: acc || `Error: ${msg}`, media, streaming: false });
-        toast(msg);
+        const err = extractApiError(e);
+        applyBilling(err.billing);
+        const text = friendlyErrorContent(err.message, err.code);
+        patch({ content: acc ? `${acc}\n\n${text}` : text, media, streaming: false });
+        toast(err.code === 'insufficient_points' ? 'Not enough credits — top up to continue' : err.message);
       } finally {
         abortRef.current = null;
         streamingRef.current = false;
         setStreaming(false);
+        if (!controller.signal.aborted) notifyBalanceChanged();
       }
     },
     [selectedSkills, model, thinkingDepth, activeId, refreshSessions],

@@ -110,9 +110,25 @@ function ThinkingDots() {
    the internal asset entries expand underneath when there is anything to show. */
 function BillingPanel({ billing }: { billing: SkillBilling }) {
   const charged = billing.charged_credits ?? billing.total_credits;
+  const totalCredits = billing.total_credits ?? 0;
+  const released = billing.released_credits ?? 0;
   const skills = billing.skills ?? [];
   const assets = billing.assets ?? [];
-  const hasBreakdown = skills.length > 1 || assets.length > 0;
+  const hasBreakdown =
+    skills.length > 0 || assets.length > 0 || totalCredits > 0 || released > 0 || billing.status === 'failed';
+  const appealHref = `mailto:alex.zhang@useneospark.com?subject=${encodeURIComponent(
+    `Charge appeal — Run #${billing.invocation_id}`,
+  )}&body=${encodeURIComponent(
+    [
+      `Run ID: #${billing.invocation_id}`,
+      ...(billing.request_id ? [`Request ID: ${billing.request_id}`] : []),
+      `Skill: ${billing.skill_id ?? 'n/a'}`,
+      `Status: ${billing.status}`,
+      `Charged: ${charged} credits`,
+      '',
+      'Describe the issue:',
+    ].join('\n'),
+  )}`;
 
   return (
     <details className="rounded-xl border border-line bg-paper/60 px-3 py-2 text-xs">
@@ -122,7 +138,7 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
         </span>
         {billing.status === 'failed' ? (
           <span className="rounded-full bg-danger/10 px-2 py-0.5 font-semibold text-danger">
-            Failed · hold released
+            Failed · no charge
           </span>
         ) : billing.status === 'reserved' ? (
           <span className="rounded-full bg-line-soft px-2 py-0.5 font-semibold text-muted-2">
@@ -139,6 +155,11 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
             Partial success
           </span>
         ) : null}
+        {released > 0 ? (
+          <span className="rounded-full bg-line-soft px-2 py-0.5 font-semibold text-ink-2">
+            {released.toLocaleString('en-US')} released
+          </span>
+        ) : null}
         {billing.refunded_credits > 0 ? (
           <span>{billing.refunded_credits.toLocaleString('en-US')} refunded</span>
         ) : null}
@@ -148,13 +169,19 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
       </summary>
       {hasBreakdown ? (
         <div className="mt-2 space-y-2">
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
-            <span>Skill fees {billing.skill_fee_credits.toLocaleString('en-US')}</span>
-            <span>Tokens {billing.token_credits.toLocaleString('en-US')}</span>
-            <span>
-              Assets {billing.asset_credits.toLocaleString('en-US')} ({billing.asset_item_count})
-            </span>
-          </div>
+          {billing.status === 'failed' ? (
+            <p className="text-muted-2">
+              This run failed — the reserved hold was released and the net charge is 0 credits.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
+              <span>Skill fees {billing.skill_fee_credits.toLocaleString('en-US')}</span>
+              <span>Tokens {billing.token_credits.toLocaleString('en-US')}</span>
+              <span>
+                Assets {billing.asset_credits.toLocaleString('en-US')} ({billing.asset_item_count})
+              </span>
+            </div>
+          )}
           {skills.length > 1 ? (
             <ul className="space-y-1 border-t border-line-soft pt-1.5">
               {skills.map((row) => (
@@ -187,6 +214,18 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
               ))}
             </ul>
           ) : null}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-1.5 text-muted-2">
+            <span>
+              Run #{billing.invocation_id}
+              {billing.request_id ? ` · ${billing.request_id}` : ''}
+            </span>
+            <a
+              href={appealHref}
+              className="font-semibold text-ink-2 underline decoration-line-soft underline-offset-2 transition-colors hover:text-ink"
+            >
+              Appeal charge
+            </a>
+          </div>
         </div>
       ) : null}
     </details>

@@ -65,6 +65,22 @@ export default function UserMenu({ collapsed, onNavigate }: UserMenuProps) {
     getBillingState().then(setBilling).catch(() => {});
   }, [user]);
 
+  // Chat turns settle credits server-side; refresh this badge whenever a run
+  // finishes (optionally with the settled balance for an instant update).
+  useEffect(() => {
+    if (!user) return;
+    const onBalanceChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ balance?: number }>).detail;
+      if (typeof detail?.balance === 'number') {
+        const next = detail.balance;
+        setBalance((prev) => (prev ? { ...prev, available_points: next } : prev));
+      }
+      getBalance().then(setBalance).catch(() => {});
+    };
+    window.addEventListener('neospark:balance-changed', onBalanceChanged);
+    return () => window.removeEventListener('neospark:balance-changed', onBalanceChanged);
+  }, [user]);
+
   const plan = billing?.subscription;
   const planLabel = plan?.planKey ?? 'Free';
   const credits = balance ? balance.available_points : user?.balance ?? 0;

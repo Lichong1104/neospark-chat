@@ -648,6 +648,75 @@ export function absolutizeMarkdownLinks(text: string): string {
 
 /* ---------------------------------------------------------- SSE chat -- */
 
+export class ApiError extends Error {
+  code?: string;
+  status?: number;
+  billing?: SkillBilling;
+
+  constructor(message: string, opts: { code?: string; status?: number; billing?: SkillBilling } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = opts.code;
+    this.status = opts.status;
+    this.billing = opts.billing;
+  }
+}
+
+function describeErrorPayload(payload: unknown): { message?: string; code?: string; billing?: SkillBilling } {
+  if (typeof payload === 'string') return payload.trim() ? { message: payload } : {};
+  if (Array.isArray(payload)) {
+    const parts = payload.map((item) => describeErrorPayload(item).message).filter(Boolean);
+    return parts.length ? { message: parts.join('; ') } : {};
+  }
+  if (!payload || typeof payload !== 'object') return {};
+  const obj = payload as Record<string, unknown>;
+  const nested = obj.detail !== undefined ? describeErrorPayload(obj.detail) : {};
+  const errorNested = obj.error !== undefined && typeof obj.error === 'object' ? describeErrorPayload(obj.error) : {};
+  const pick = (...values: unknown[]): string | undefined => {
+    for (const v of values) if (typeof v === 'string' && v.trim()) return v;
+    return undefined;
+  };
+  return {
+    message:
+      pick(nested.message, errorNested.message, obj.message, obj.msg, obj.error) ??
+      undefined,
+    code:
+      pick(nested.code, errorNested.code, obj.code, obj.error_code) ??
+      undefined,
+    billing:
+      nested.billing ??
+      errorNested.billing ??
+      (obj.billing && typeof obj.billing === 'object' ? (obj.billing as SkillBilling) : undefined),
+  };
+}
+
+/** Normalize any thrown value (ApiError, axios error, plain Error) into a readable message. */
+export function extractApiError(err: unknown): {
+  message: string;
+  code?: string;
+  status?: number;
+  billing?: SkillBilling;
+} {
+  if (err instanceof ApiError) {
+    return { message: err.message || 'Request failed', code: err.code, status: err.status, billing: err.billing };
+  }
+  if (err && typeof err === 'object') {
+    const e = err as { response?: { status?: number; data?: unknown }; message?: string };
+    if (e.response) {
+      const desc = describeErrorPayload(e.response.data);
+      const message = desc.message ?? (e.response.status ? `Request failed (${e.response.status})` : 'Request failed');
+      return { message, code: desc.code, status: e.response.status, billing: desc.billing };
+    }
+    if (typeof e.message === 'string' && e.message.trim()) return { message: e.message };
+  }
+  return { message: typeof err === 'string' && err.trim() ? err : 'Request failed' };
+}
+
+export interface ChatStreamErrorInfo {
+  code?: string;
+  billing?: SkillBilling;
+}
+
 export interface ChatStreamHandlers {
   onText: (text: string) => void;
   onMedia: (block: MediaBlock) => void;
@@ -655,7 +724,7 @@ export interface ChatStreamHandlers {
   onPlan?: (steps: PlanStep[]) => void;
   onStepDone?: (info: { completed: number; total: number }) => void;
   onDone: (payload: { content?: string; session_id?: string; billing?: SkillBilling }) => void;
-  onError: (message: string) => void;
+  onError: (message: string, info?: ChatStreamErrorInfo) => void;
 }
 
 function parseSseEvent(
@@ -705,7 +774,11 @@ function parseSseEvent(
 
   const obj = data as Record<string, unknown>;
   if (obj.error) {
-    handlers.onError(String(obj.error));
+    const desc = describeErrorPayload(obj);
+    handlers.onError(desc.message ?? 'Request failed', {
+      code: desc.code,
+      billing: desc.billing,
+    });
     return;
   }
   if (obj.type === 'text') {
@@ -779,14 +852,18 @@ export async function chatStream(
   });
 
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
+    let payload: unknown = null;
     try {
-      const j = (await res.json()) as { detail?: string };
-      if (j.detail) detail = j.detail;
+      payload = await res.json();
     } catch {
-      // keep the generic message
+      // non-JSON body — fall through to the generic status message
     }
-    throw new Error(detail);
+    const desc = describeErrorPayload(payload);
+    throw new ApiError(desc.message ?? `Request failed (${res.status})`, {
+      code: desc.code,
+      status: res.status,
+      billing: desc.billing,
+    });
   }
 
   let finalSessionId = res.headers.get('x-session-id');

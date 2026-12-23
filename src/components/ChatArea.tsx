@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, Coins, Copy, FileText, Globe, Loader2, Menu, Paperclip, Search, Share2, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, Brain, Check, ChevronDown, Coins, Copy, FileText, Globe, Loader2, Menu, Paperclip, RotateCw, Search, Share2, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Attachment, MediaBlock, Message as ChatMessage, ModelOption, Skill, SkillBilling, SkillPricingItem, SkillPricingPreview, ThinkingDepth } from '../types';
 import { Message } from './Message';
-import { previewSkillPricing, uploadFile } from '../lib/api';
+import { extractApiError, previewSkillPricing, uploadFile } from '../lib/api';
 import type { ShareStatus } from '../lib/api';
 import { cn, uid } from '../lib/utils';
+
+interface FailedUpload {
+  id: string;
+  file: File;
+  name: string;
+  error: string;
+}
 
 interface ChatAreaProps {
   title: string;
@@ -244,7 +251,9 @@ export default function ChatArea({
   /** Caret position captured when the @ menu opens, used when inserting a chip. */
   const savedRangeRef = useRef<Range | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [uploading, setUploading] = useState(false);
+  const [failedUploads, setFailedUploads] = useState<FailedUpload[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const uploading = uploadingCount > 0;
   const [dragActive, setDragActive] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -277,7 +286,8 @@ export default function ChatArea({
     if (composerKeyRef.current === composerKey) return;
     composerKeyRef.current = composerKey;
     setAttachments([]);
-    setUploading(false);
+    setFailedUploads([]);
+    setUploadingCount(0);
     setDragActive(false);
     dragDepth.current = 0;
   }, [composerKey]);
@@ -330,7 +340,11 @@ export default function ChatArea({
     }
     const last = messages[messages.length - 1];
     if (last?.role !== 'assistant') return;
-    setAnnouncement(last.content.startsWith('Error:') ? 'Response failed.' : 'Response complete.');
+    const failed =
+      last.content.startsWith('Error:') ||
+      last.billing?.status === 'failed' ||
+      /no credits were charged|not enough credits/i.test(last.content);
+    setAnnouncement(failed ? 'Response failed.' : 'Response complete.');
   }, [streaming, messages]);
 
   useEffect(() => {
@@ -642,7 +656,7 @@ export default function ChatArea({
 
   const send = () => {
     const text = (editorRef.current?.innerText ?? draft).trim();
-    if ((!text && attachments.length === 0) || streaming) return;
+    if ((!text && attachments.length === 0) || streaming || uploading) return;
     if (!authenticated) {
       onRequestLogin();
       return;
@@ -656,6 +670,7 @@ export default function ChatArea({
     atBottomRef.current = true;
     setAtBottom(true);
     setAttachments([]);
+    setFailedUploads([]);
     if (editorRef.current) editorRef.current.innerText = '';
     onDraftChange('');
   };
@@ -678,31 +693,82 @@ export default function ChatArea({
     if (selectedSkills.length === 0) openSkillPicker();
   };
 
-  const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleFiles = async (files: FileList | File[] | null) => {
+    const list = files ? Array.from(files) : [];
+    if (list.length === 0) return;
     const keyAtUploadStart = composerKeyRef.current;
-    setUploading(true);
-    for (const file of Array.from(files)) {
-      try {
-        const uploaded = await uploadFile(file);
-        // The user switched conversations while this file was uploading: drop it
-        // instead of attaching it to the conversation they are now looking at.
+    setUploadingCount((count) => count + 1);
+    try {
+      for (const file of list) {
         if (composerKeyRef.current !== keyAtUploadStart) return;
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: uid(),
-            uploadId: uploaded.uploadId,
-            url: uploaded.url,
-            name: uploaded.filename,
-            type: file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'file',
-          },
-        ]);
-      } catch (e) {
-        toast((e as Error).message || 'Upload failed');
+        try {
+          const uploaded = await uploadFile(file);
+          // The user switched conversations while this file was uploading: drop it
+          // instead of attaching it to the conversation they are now looking at.
+          if (composerKeyRef.current !== keyAtUploadStart) return;
+          setAttachments((prev) => [
+            ...prev,
+            {
+              id: uid(),
+              uploadId: uploaded.uploadId,
+              url: uploaded.url,
+              name: uploaded.filename,
+              type: file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'file',
+            },
+          ]);
+        } catch (e) {
+          if (composerKeyRef.current !== keyAtUploadStart) return;
+          const message = extractApiError(e).message || 'Upload failed';
+          setFailedUploads((prev) => [
+            ...prev,
+            { id: uid(), file, name: file.name || 'Pasted image', error: message },
+          ]);
+          toast(message);
+        }
+      }
+    } finally {
+      if (composerKeyRef.current === keyAtUploadStart) {
+        setUploadingCount((count) => Math.max(0, count - 1));
       }
     }
-    if (composerKeyRef.current === keyAtUploadStart) setUploading(false);
+  };
+
+  const retryUpload = (item: FailedUpload) => {
+    setFailedUploads((prev) => prev.filter((f) => f.id !== item.id));
+    void handleFiles([item.file]);
+  };
+
+  const dismissFailedUpload = (id: string) => {
+    setFailedUploads((prev) => prev.filter((f) => f.id !== id));
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const data = e.clipboardData;
+    if (!data) return;
+    const files: File[] = [];
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      // Pasted images go through the same upload path as the paperclip; letting
+      // the browser insert them inline produced oversized previews inside the
+      // editor that overlapped the placeholder text.
+      e.preventDefault();
+      void handleFiles(files);
+      return;
+    }
+    const text = data.getData('text/plain');
+    if (text) {
+      e.preventDefault();
+      document.execCommand('insertText', false, text);
+      handleEditorInput();
+      return;
+    }
+    const html = data.getData('text/html');
+    if (html && /<img/i.test(html)) e.preventDefault();
   };
 
   const removeAttachment = (id: string) => {
@@ -959,7 +1025,7 @@ export default function ChatArea({
 
       {/* Composer */}
       <div className="relative z-30 border-t border-line bg-surface px-3 py-3 sm:px-6 sm:py-4">
-        {(attachments.length > 0 || uploading) && (
+        {(attachments.length > 0 || failedUploads.length > 0 || uploading) && (
           <div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
             {attachments.map((a) => (
               <div
@@ -984,8 +1050,40 @@ export default function ChatArea({
                 </button>
               </div>
             ))}
+            {failedUploads.map((item) => (
+              <div
+                key={item.id}
+                title={item.error}
+                className="flex items-center gap-2 rounded-xl border border-danger/40 bg-danger/5 py-1 pl-2 pr-1.5 shadow-card"
+              >
+                <AlertCircle className="h-4 w-4 flex-none text-danger" />
+                <span className="max-w-[160px] truncate text-xs font-medium text-ink-2">{item.name}</span>
+                <span className="flex-none text-xs font-semibold text-danger">Upload failed</span>
+                <button
+                  type="button"
+                  onClick={() => retryUpload(item)}
+                  className="flex h-8 w-8 flex-none items-center justify-center rounded-md text-muted-2 transition-colors hover:bg-line-soft hover:text-ink"
+                  aria-label={`Retry uploading ${item.name}`}
+                  title="Retry upload"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dismissFailedUpload(item.id)}
+                  className="flex h-8 w-8 flex-none items-center justify-center rounded-md text-muted-2 transition-colors hover:bg-line-soft hover:text-ink"
+                  aria-label={`Remove failed upload ${item.name}`}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
             {uploading && (
-              <div className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-medium text-muted-2 shadow-card">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-medium text-muted-2 shadow-card"
+              >
                 <Loader2 className="h-4 w-4 animate-spin text-orange-ink" />
                 Uploading…
               </div>
@@ -1074,9 +1172,10 @@ export default function ChatArea({
                 contentEditable={!streaming}
                 suppressContentEditableWarning
                 onInput={handleEditorInput}
+                onPaste={handleEditorPaste}
                 onKeyDown={handleKeyDown}
                 className={cn(
-                  'max-h-56 min-h-14 overflow-y-auto whitespace-pre-wrap break-words px-2 py-1.5 text-base leading-relaxed outline-none sm:min-h-16 sm:max-h-72',
+                  'composer-editor max-h-56 min-h-14 overflow-y-auto whitespace-pre-wrap break-words px-2 py-1.5 text-base leading-relaxed outline-none sm:min-h-16 sm:max-h-72',
                   streaming && 'cursor-not-allowed opacity-60',
                 )}
               />
@@ -1099,12 +1198,26 @@ export default function ChatArea({
                 title="Select a skill"
                 aria-haspopup="menu"
                 aria-expanded={slashOpen}
-                className="flex h-10 flex-none items-center gap-1 rounded-xl px-2.5 text-sm font-semibold text-muted-2 transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                className={cn(
+                  'flex h-10 flex-none items-center gap-1 rounded-xl px-2.5 text-sm font-semibold transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40',
+                  skillHint ? 'bg-orange/15 text-orange-ink' : 'text-muted-2',
+                )}
               >
                 <Sparkles className="h-4 w-4" />
                 Skill
               </button>
-              <div className="min-w-0 flex-1" />
+              {skillHint ? (
+                <span
+                  id="composer-skill-hint"
+                  role="alert"
+                  title="Select a skill to send."
+                  className="min-w-0 flex-1 truncate text-right text-xs font-semibold text-danger"
+                >
+                  Select a skill to send.
+                </span>
+              ) : (
+                <div className="min-w-0 flex-1" />
+              )}
               <div className="relative min-w-0" ref={modelRef}>
                 <button
                   type="button"
@@ -1218,7 +1331,7 @@ export default function ChatArea({
               <button
                 type="button"
                 onClick={send}
-                disabled={(!draft.trim() && attachments.length === 0) || streaming}
+                disabled={(!draft.trim() && attachments.length === 0) || streaming || uploading}
                 aria-label={streaming ? 'Generating' : 'Send'}
                 className={cn(
                   'flex h-10 w-10 flex-none items-center justify-center rounded-full bg-orange text-ink shadow-[0_1px_2px_rgba(10,10,10,.3),0_8px_18px_-8px_rgba(10,10,10,.5)] transition-[transform,background-color] duration-200',
@@ -1351,11 +1464,7 @@ export default function ChatArea({
               </div>
             )}
           </div>
-          {skillHint ? (
-            <p id="composer-skill-hint" role="status" className="mt-1.5 px-1 text-xs font-semibold text-ink-2">
-              Select a skill to send.
-            </p>
-          ) : authenticated ? (
+          {!skillHint && authenticated ? (
             <p id="composer-hint" className="mt-1.5 hidden px-1 text-xs text-muted-2 sm:block">
               Enter to send · @ to mention a skill or file
             </p>

@@ -229,6 +229,8 @@ export interface SkillBilling {
   creator_credits: number;
   platform_credits: number;
   charged_credits: number | null;
+  released_credits?: number;
+  request_id?: string;
   free_quota_applied: boolean;
   partial_success: boolean;
   balance_after?: number | null;
@@ -364,5 +366,6 @@ export interface PointTransaction {
   biz_type: string;
   biz_id: string;
   description: string | null;
+  details?: Record<string, unknown> | null;
   created_at: string | null;
 }

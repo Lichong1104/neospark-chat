@@ -84,6 +84,17 @@ body {
   outline: none;
 }
 
+/* Inline images that still reach the composer (e.g. legacy drafts) stay small so
+   they never crowd out the typing area or cover the placeholder. */
+.composer-editor img {
+  max-height: 88px;
+  max-width: 100%;
+  height: auto;
+  width: auto;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+
 @layer components {
   /* Header and toolbar icon button: 40px hit area on every breakpoint. */
   .icon-btn {
