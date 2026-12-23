@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Coins, Snowflake, Tag, Wallet } from 'lucide-react';
+import { ChevronDown, Coins, Snowflake, Tag, Wallet } from 'lucide-react';
 import PageShell from '../components/PageShell';
 import { useAuth } from '../auth/AuthContext';
 import {
+  absolutizeUrl,
   getBalance,
   getBillingHistory,
   getCreatorAccount,
@@ -35,16 +36,22 @@ interface CategoryRow {
   count: number;
 }
 
-interface ModelCallRow {
+type LedgerType = 'skill' | 'llm' | 'image' | 'video' | 'other' | 'credits';
+
+interface LedgerRow {
   key: string;
+  type: LedgerType;
   tag: string;
-  label: string;
+  title: string;
+  meta: string;
   credits: number;
-  detailText: string;
-  status: string;
+  direction: 'debit' | 'credit';
+  failed: boolean;
   error: string | null;
   time: string | null;
-  invocationId: number;
+  invocationId?: number;
+  run?: SkillBilling;
+  txn?: PointTransaction;
 }
 
 const emptySpendRow = (key: string): SpendRow => ({
@@ -56,9 +63,44 @@ const emptySpendRow = (key: string): SpendRow => ({
   failed: 0,
 });
 
-const USAGE_PAGE_SIZE = 10;
 const SPEND_PREVIEW_ROWS = 6;
-const MODEL_CALL_PREVIEW = 10;
+const LEDGER_PREVIEW = 15;
+
+const LEDGER_TYPES: { key: LedgerType; label: string }[] = [
+  { key: 'skill', label: 'Skill fees' },
+  { key: 'llm', label: 'LLM tokens' },
+  { key: 'image', label: 'Image generation' },
+  { key: 'video', label: 'Video generation' },
+  { key: 'other', label: 'Other compute' },
+  { key: 'credits', label: 'Credits & refunds' },
+];
+
+const DEFAULT_LEDGER_FILTERS: Record<LedgerType, boolean> = {
+  skill: true,
+  llm: true,
+  image: true,
+  video: true,
+  other: true,
+  credits: true,
+};
+
+const DRAWING_BIZ_TYPES = new Set([
+  'text_to_image',
+  'image_to_image',
+  'ecommerce_batch',
+  'multi_ref_batch',
+]);
+const VIDEO_BIZ_TYPES = new Set(['video_generation', 'video_watermark_removal']);
+const IMAGE_TASK_LABELS: Record<string, string> = {
+  background_removal: 'Background removal',
+  image_upscale: 'Image upscale',
+  image_layer: 'Image layers',
+};
+
+const asString = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value : undefined;
+const asNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
 const plural = (n: number, one: string, many: string): string =>
   `${n} ${n === 1 ? one : many}`;
@@ -69,6 +111,39 @@ const statusText = (status: string): string => {
   if (status === 'refunded') return 'refunded';
   return status;
 };
+
+const ledgerTagClass = (row: LedgerRow): string => {
+  if (row.type === 'llm') return 'bg-orange/15 text-orange-ink';
+  if (row.type === 'skill') return 'bg-ink text-surface';
+  if (row.type === 'credits') {
+    return row.direction === 'credit'
+      ? 'bg-success-soft text-success'
+      : 'bg-line-soft text-muted-2';
+  }
+  return 'bg-line-soft text-muted-2';
+};
+
+function LedgerAmount({ row }: { row: LedgerRow }) {
+  if (row.failed) {
+    return <span className="text-sm font-bold text-muted-2">failed</span>;
+  }
+  if (row.direction === 'credit') {
+    return (
+      <span className="font-mono text-sm font-bold text-success">
+        +{row.credits.toLocaleString('en-US')}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`font-mono text-sm font-bold ${
+        row.credits === 0 ? 'text-muted-2' : 'text-ink'
+      }`}
+    >
+      {row.credits === 0 ? '0' : `-${row.credits.toLocaleString('en-US')}`}
+    </span>
+  );
+}
 
 const earningSourceLabel = (source: string): string => {
   if (source === 'compute') return 'Compute share';
@@ -122,6 +197,120 @@ function TransactionDetails({ details }: { details?: Record<string, unknown> | n
   );
 }
 
+function TaskDetails({ txn }: { txn: PointTransaction }) {
+  const details = txn.details;
+  if (!details || typeof details !== 'object') {
+    return (
+      <div className="space-y-0.5 text-muted-2">
+        {txn.description ? <div>{txn.description}</div> : null}
+        <div>
+          Task {txn.biz_type}
+          {txn.biz_id ? ` #${txn.biz_id}` : ''} · balance after{' '}
+          {txn.total_points_after.toLocaleString('en-US')}
+        </div>
+      </div>
+    );
+  }
+  const facts: string[] = [];
+  const provider = asString(details.provider);
+  if (provider) facts.push(provider);
+  const resolution = asString(details.resolution) || asString(details.target_resolution);
+  if (resolution) facts.push(resolution);
+  const ratio = asString(details.aspect_ratio) || asString(details.ratio);
+  if (ratio) facts.push(ratio);
+  const width = asNumber(details.width);
+  const height = asNumber(details.height);
+  if (width && height) facts.push(`${width}×${height}`);
+  const duration = asNumber(details.duration) ?? asNumber(details.video_duration);
+  if (duration) facts.push(`${duration}s`);
+  const numImages = asNumber(details.num_images);
+  if (numImages && numImages > 1) facts.push(`${numImages} images`);
+  const outputFormat = asString(details.output_format);
+  if (outputFormat) facts.push(outputFormat);
+  const numLayers = asNumber(details.num_layers);
+  if (numLayers) facts.push(`${numLayers} layers`);
+  const status = asString(details.status);
+  const error = asString(details.error_msg);
+  const prompt = asString(details.prompt);
+  const negative = asString(details.negative_prompt);
+  const sourceVideo = asString(details.source_video_url) || asString(details.source_video_path);
+  const videoUrl = asString(details.video_url) || asString(details.result_video_url);
+  const resultUrl = asString(details.result_url) || asString(details.source_image_path);
+  const rawImages = details.result_image_urls;
+  const images = Array.isArray(rawImages)
+    ? rawImages.filter((url): url is string => typeof url === 'string' && url.length > 0)
+    : [];
+  return (
+    <div className="space-y-1.5 text-muted-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {facts.map((fact) => (
+          <span key={fact}>{fact}</span>
+        ))}
+        {status ? (
+          <span className={status === 'failed' ? 'font-semibold text-danger' : ''}>
+            status {status}
+          </span>
+        ) : null}
+        {error ? <span className="font-semibold text-danger">{error}</span> : null}
+        <span>Balance after {txn.total_points_after.toLocaleString('en-US')}</span>
+      </div>
+      {prompt ? <p className="whitespace-pre-wrap break-words text-ink-2">{prompt}</p> : null}
+      {negative ? <p className="break-words">Negative: {negative}</p> : null}
+      {sourceVideo ? (
+        <p className="truncate">
+          Source:{' '}
+          <a
+            href={absolutizeUrl(sourceVideo)}
+            target="_blank"
+            rel="noreferrer"
+            className="underline hover:text-ink"
+          >
+            {sourceVideo}
+          </a>
+        </p>
+      ) : null}
+      {images.length > 0 ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {images.slice(0, 4).map((url) => (
+            <a key={url} href={absolutizeUrl(url)} target="_blank" rel="noreferrer">
+              <img
+                src={absolutizeUrl(url)}
+                alt=""
+                loading="lazy"
+                className="h-16 w-16 rounded-lg border border-line object-cover"
+              />
+            </a>
+          ))}
+        </div>
+      ) : null}
+      {videoUrl ? (
+        <a
+          href={absolutizeUrl(videoUrl)}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-block font-semibold text-orange-ink underline"
+        >
+          Open video
+        </a>
+      ) : null}
+      {resultUrl ? (
+        <a
+          href={absolutizeUrl(resultUrl)}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-block font-semibold text-orange-ink underline"
+        >
+          Open result
+        </a>
+      ) : null}
+      <div>
+        Task {txn.biz_type}
+        {txn.biz_id ? ` #${txn.biz_id}` : ''}
+      </div>
+    </div>
+  );
+}
+
 function SpendTable({ title, rows, empty }: { title: string; rows: SpendRow[]; empty: string }) {
   return (
     <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
@@ -159,17 +348,18 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
   const [transactions, setTransactions] = useState<PointTransaction[]>([]);
   const [invocations, setInvocations] = useState<SkillBilling[]>([]);
   const [details, setDetails] = useState<Record<number, SkillInvocationDetail>>({});
-  const [openRun, setOpenRun] = useState<number | null>(null);
+  const [openRowKey, setOpenRowKey] = useState<string | null>(null);
   const [creator, setCreator] = useState<CreatorAccount | null>(null);
   const [earnings, setEarnings] = useState<CreatorLedgerEntry[]>([]);
-  const [usagePage, setUsagePage] = useState(0);
-  const [showAllModelCalls, setShowAllModelCalls] = useState(false);
+  const [showAllLedger, setShowAllLedger] = useState(false);
+  const [ledgerFilters, setLedgerFilters] =
+    useState<Record<LedgerType, boolean>>(DEFAULT_LEDGER_FILTERS);
 
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
     getBalance().then(setBalance).catch(() => {});
-    getBillingHistory(20).then(setTransactions).catch(() => {});
+    getBillingHistory(30).then(setTransactions).catch(() => {});
     getCreatorAccount().then(setCreator).catch(() => {});
     getCreatorEarnings().then(setEarnings).catch(() => {});
     listSkillInvocations(20)
@@ -291,46 +481,306 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
     };
   }, [invocations, details]);
 
-  const modelCalls = useMemo(() => {
-    const rows: ModelCallRow[] = [];
-    for (const detail of Object.values(details)) {
+  const ledger = useMemo((): LedgerRow[] => {
+    const rows: LedgerRow[] = [];
+
+    const parseInvocationId = (t: PointTransaction): number | null => {
+      const txnDetails = t.details ?? {};
+      const fromDetails = asNumber(txnDetails.invocation_id);
+      if (fromDetails !== undefined) return fromDetails;
+      if (t.biz_id && /^\d+$/.test(t.biz_id)) return Number(t.biz_id);
+      return null;
+    };
+
+    // Skill consume transactions carry the run time before per-run details load
+    // (the list endpoint omits created_at), so use them to place rows by call time.
+    const skillTxnTime = new Map<number, string>();
+    for (const t of transactions) {
+      if (t.biz_type !== 'skill_invoke' || t.type !== 'consume') continue;
+      const invId = parseInvocationId(t);
+      if (invId !== null && t.created_at && !skillTxnTime.has(invId)) {
+        skillTxnTime.set(invId, t.created_at);
+      }
+    }
+
+    const listedRunIds = new Set<number>(invocations.map((run) => run.invocation_id));
+
+    for (const run of invocations) {
+      const detail = details[run.invocation_id];
+      const runTime =
+        skillTxnTime.get(run.invocation_id) || detail?.settled_at || detail?.created_at || null;
+      const failed = run.status === 'failed';
+      const skillCredits = failed ? 0 : Math.max(0, run.skill_fee_credits - run.refunded_credits);
+      const title =
+        run.skill_count > 1
+          ? `${run.skill_count} Skills`
+          : run.skill_id || detail?.skills?.[0]?.skill_id || 'Skill run';
+      const statusLabel = failed
+        ? `${statusText(run.status)}${detail?.error_code ? ` (${detail.error_code})` : ''}`
+        : statusText(run.status);
+      const metaParts = [
+        statusLabel,
+        `skill fee ${skillCredits.toLocaleString('en-US')}`,
+      ];
+      if (run.refunded_credits > 0) {
+        metaParts.push(`refunded ${run.refunded_credits.toLocaleString('en-US')}`);
+      }
+      metaParts.push(`run #${run.invocation_id}`);
+      rows.push({
+        key: `skill:${run.invocation_id}`,
+        type: 'skill',
+        tag: 'Skill',
+        title,
+        meta: metaParts.join(' · '),
+        credits: skillCredits,
+        direction: 'debit',
+        failed,
+        error: detail?.error_code ?? null,
+        time: runTime,
+        invocationId: run.invocation_id,
+        run,
+      });
+
+      if (!detail) continue;
+
+      const detailTime = detail.settled_at || detail.created_at || runTime;
+
       if (detail.token_credits > 0) {
+        const llmMetaParts = [
+          `in ${detail.input_tokens.toLocaleString('en-US')} / out ${detail.output_tokens.toLocaleString('en-US')} tokens`,
+          `run #${detail.invocation_id}`,
+        ];
+        if (detail.error_code) llmMetaParts.push(`failed (${detail.error_code})`);
         rows.push({
           key: `llm:${detail.invocation_id}`,
+          type: 'llm',
           tag: 'LLM',
-          label: detail.model || 'Unknown model',
+          title: detail.model || 'Unknown model',
+          meta: llmMetaParts.join(' · '),
           credits: detail.token_credits,
-          detailText: `in ${detail.input_tokens.toLocaleString('en-US')} / out ${detail.output_tokens.toLocaleString('en-US')}`,
-          status: detail.error_code ? 'failed' : 'settled',
+          direction: 'debit',
+          failed: Boolean(detail.error_code),
           error: detail.error_code,
-          time: detail.settled_at || detail.created_at,
+          time: detailTime,
           invocationId: detail.invocation_id,
         });
       }
+
       for (const asset of detail.assets) {
+        const assetType: LedgerType =
+          asset.asset_type === 'image'
+            ? 'image'
+            : asset.asset_type === 'video'
+              ? 'video'
+              : 'other';
+        const assetFailed = asset.status === 'failed';
+        const assetMetaParts = [
+          asset.quantity > 1
+            ? `${asset.unit_credits} cr × ${asset.quantity}`
+            : `${asset.unit_credits} cr each`,
+          `run #${detail.invocation_id}`,
+        ];
+        if (assetFailed) {
+          assetMetaParts.push(`failed${asset.error_code ? ` (${asset.error_code})` : ''}`);
+        }
         rows.push({
           key: `asset:${asset.id}`,
+          type: assetType,
           tag: asset.asset_type || 'asset',
-          label: [asset.provider, asset.model].filter(Boolean).join(' · ') || 'Unknown model',
-          credits: asset.credits,
-          detailText:
-            asset.quantity > 1
-              ? `${asset.unit_credits} cr × ${asset.quantity}`
-              : `${asset.unit_credits} cr each`,
-          status: asset.status,
+          title:
+            [asset.provider, asset.model].filter(Boolean).join(' · ') ||
+            asset.asset_type ||
+            'Unknown model',
+          meta: assetMetaParts.join(' · '),
+          credits: assetFailed ? 0 : asset.credits,
+          direction: 'debit',
+          failed: assetFailed,
           error: asset.error_code,
-          time: asset.completed_at || asset.created_at,
+          time: asset.completed_at || asset.created_at || detailTime,
           invocationId: detail.invocation_id,
         });
       }
     }
+
+    for (const t of transactions) {
+      const txnDetails: Record<string, unknown> =
+        t.details && typeof t.details === 'object' ? t.details : {};
+      const bizType = t.biz_type || '';
+
+      if (t.type === 'consume' && bizType === 'skill_invoke') {
+        const invId = parseInvocationId(t);
+        if (invId !== null && listedRunIds.has(invId)) continue;
+        const failed = asString(txnDetails.status) === 'failed';
+        const error = asString(txnDetails.error_code) ?? null;
+        const skillCount = asNumber(txnDetails.skill_count) ?? 1;
+        const skillId = asString(txnDetails.skill_id);
+        const title = skillId
+          ? skillCount > 1
+            ? `${skillCount} Skills`
+            : skillId
+          : invId !== null
+            ? `Run #${invId}`
+            : 'Skill run';
+        const metaParts: string[] = [];
+        const model = asString(txnDetails.model);
+        if (model) metaParts.push(model);
+        if (failed) metaParts.push(`failed${error ? ` (${error})` : ''} · net charge 0`);
+        const requestId = asString(txnDetails.request_id);
+        if (requestId) metaParts.push(`request ${requestId}`);
+        rows.push({
+          key: `txn:${t.id}`,
+          type: 'skill',
+          tag: 'Skill',
+          title,
+          meta: metaParts.join(' · ') || t.description || 'Skill run',
+          credits: failed ? 0 : Math.abs(t.points),
+          direction: 'debit',
+          failed,
+          error,
+          time: t.created_at,
+          txn: t,
+        });
+        continue;
+      }
+
+      if (
+        t.type === 'consume' &&
+        (DRAWING_BIZ_TYPES.has(bizType) ||
+          VIDEO_BIZ_TYPES.has(bizType) ||
+          bizType in IMAGE_TASK_LABELS)
+      ) {
+        const failed = asString(txnDetails.status) === 'failed';
+        const error = asString(txnDetails.error_msg) ?? null;
+        let rowType: LedgerType;
+        let tag: string;
+        let title: string;
+        const metaParts: string[] = [];
+        if (DRAWING_BIZ_TYPES.has(bizType)) {
+          rowType = 'image';
+          tag = 'Image';
+          title = asString(txnDetails.model) || 'Image generation';
+          const provider = asString(txnDetails.provider);
+          if (provider) metaParts.push(provider);
+          const resolution = asString(txnDetails.resolution);
+          if (resolution) metaParts.push(resolution);
+          const ratio = asString(txnDetails.aspect_ratio);
+          if (ratio) metaParts.push(ratio);
+          const count = asNumber(txnDetails.num_images);
+          if (count && count > 1) metaParts.push(`${count} images`);
+        } else if (bizType === 'video_watermark_removal') {
+          rowType = 'video';
+          tag = 'Video';
+          title = 'Video watermark removal';
+          const videoDuration = asNumber(txnDetails.video_duration);
+          if (videoDuration) metaParts.push(`${videoDuration}s`);
+        } else if (bizType === 'video_generation') {
+          rowType = 'video';
+          tag = 'Video';
+          title = asString(txnDetails.model) || 'Video generation';
+          const provider = asString(txnDetails.provider);
+          if (provider) metaParts.push(provider);
+          const resolution = asString(txnDetails.resolution);
+          if (resolution) metaParts.push(resolution);
+          const ratio = asString(txnDetails.ratio);
+          if (ratio) metaParts.push(ratio);
+          const videoDuration = asNumber(txnDetails.duration);
+          if (videoDuration) metaParts.push(`${videoDuration}s`);
+        } else {
+          rowType = 'other';
+          tag = 'Other';
+          title = IMAGE_TASK_LABELS[bizType] || bizType;
+          const target = asString(txnDetails.target_resolution);
+          if (target) metaParts.push(target);
+          const outputFormat = asString(txnDetails.output_format);
+          if (outputFormat) metaParts.push(outputFormat);
+          const layers = asNumber(txnDetails.num_layers);
+          if (layers) metaParts.push(`${layers} layers`);
+        }
+        if (failed) metaParts.push(`failed${error ? ` (${error})` : ''}`);
+        rows.push({
+          key: `txn:${t.id}`,
+          type: rowType,
+          tag,
+          title,
+          meta: metaParts.join(' · '),
+          credits: Math.abs(t.points),
+          direction: 'debit',
+          failed,
+          error,
+          time: t.created_at,
+          txn: t,
+        });
+        continue;
+      }
+
+      const isCredit = t.type === 'grant' || t.type === 'release';
+      const isDebit = t.type === 'consume' || t.type === 'reserve' || t.type === 'expire';
+      const direction: 'debit' | 'credit' = isCredit
+        ? 'credit'
+        : isDebit
+          ? 'debit'
+          : t.points >= 0
+            ? 'credit'
+            : 'debit';
+      const metaParts = [t.type_name || t.type];
+      if (t.biz_type) metaParts.push(t.biz_type);
+      metaParts.push(`balance ${t.total_points_after.toLocaleString('en-US')}`);
+      rows.push({
+        key: `txn:${t.id}`,
+        type: 'credits',
+        tag: t.type_name || t.type,
+        title: t.description || t.type_name || 'Credit entry',
+        meta: metaParts.join(' · '),
+        credits: Math.abs(t.points),
+        direction,
+        failed: false,
+        error: null,
+        time: t.created_at,
+        txn: t,
+      });
+    }
+
     rows.sort((a, b) => {
       const at = a.time ? new Date(a.time).getTime() : 0;
       const bt = b.time ? new Date(b.time).getTime() : 0;
-      return bt - at;
+      if (bt !== at) return bt - at;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     });
     return rows;
-  }, [details]);
+  }, [invocations, details, transactions]);
+
+  const ledgerTypeCounts = useMemo(() => {
+    const counts: Record<LedgerType, number> = {
+      skill: 0,
+      llm: 0,
+      image: 0,
+      video: 0,
+      other: 0,
+      credits: 0,
+    };
+    for (const row of ledger) counts[row.type] += 1;
+    return counts;
+  }, [ledger]);
+
+  const filteredLedger = useMemo(
+    () => ledger.filter((row) => ledgerFilters[row.type]),
+    [ledger, ledgerFilters],
+  );
+
+  const filteredTotals = useMemo(() => {
+    let charged = 0;
+    let credited = 0;
+    for (const row of filteredLedger) {
+      if (row.failed) continue;
+      if (row.direction === 'debit') charged += row.credits;
+      else credited += row.credits;
+    }
+    return { charged, credited };
+  }, [filteredLedger]);
+
+  const visibleLedger = showAllLedger
+    ? filteredLedger
+    : filteredLedger.slice(0, LEDGER_PREVIEW);
 
   const hasSpend =
     spend.skills.length +
@@ -341,14 +791,85 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
       spend.otherModels.length >
     0;
 
-  const usagePageCount = Math.max(1, Math.ceil(transactions.length / USAGE_PAGE_SIZE));
-  const safeUsagePage = Math.min(usagePage, usagePageCount - 1);
-  const usageSlice = transactions.slice(
-    safeUsagePage * USAGE_PAGE_SIZE,
-    safeUsagePage * USAGE_PAGE_SIZE + USAGE_PAGE_SIZE,
-  );
+  const toggleLedgerType = (type: LedgerType) => {
+    setLedgerFilters((prev) => ({ ...prev, [type]: !prev[type] }));
+  };
 
-  const modelCallsVisible = showAllModelCalls ? modelCalls : modelCalls.slice(0, MODEL_CALL_PREVIEW);
+  const renderRowDetail = (row: LedgerRow) => {
+    if (row.run) {
+      const detail = details[row.run.invocation_id];
+      if (!detail) return <div className="text-muted-2">Loading line items…</div>;
+      return (
+        <>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
+            <span>Model {detail.model || '—'}</span>
+            <span>
+              Tokens {detail.token_credits} (in {detail.input_tokens.toLocaleString('en-US')} / out{' '}
+              {detail.output_tokens.toLocaleString('en-US')})
+            </span>
+            <span>Assets {detail.asset_credits}</span>
+            {detail.request_id ? <span>Request {detail.request_id}</span> : null}
+            {detail.error_code ? (
+              <span className="font-semibold text-danger">Error {detail.error_code}</span>
+            ) : null}
+          </div>
+          {detail.skills.length > 0 && (
+            <ul className="mt-2 space-y-1 border-t border-line-soft pt-2">
+              {detail.skills.map((line) => (
+                <li key={line.skill_id} className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-ink-2">{line.skill_id}</span>
+                  <span className="text-muted-2">
+                    {line.free_quota_applied
+                      ? 'free quota'
+                      : `${line.skill_fee_credits} credits`}
+                    {line.refunded_credits > 0 ? ` · ${line.refunded_credits} refunded` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {detail.assets.length > 0 && (
+            <ul className="mt-2 space-y-1 border-t border-line-soft pt-2">
+              {detail.assets.map((asset) => (
+                <li
+                  key={asset.id}
+                  className={`flex items-center justify-between gap-2 ${
+                    asset.status === 'failed' ? 'text-muted-2' : ''
+                  }`}
+                >
+                  <span>
+                    {asset.asset_type} ·{' '}
+                    {[asset.provider, asset.model].filter(Boolean).join(' · ') || 'task'}
+                  </span>
+                  <span
+                    className={
+                      asset.status === 'failed' ? '' : 'font-medium text-ink-2'
+                    }
+                  >
+                    {asset.status === 'failed'
+                      ? `failed${asset.error_code ? ` (${asset.error_code})` : ''}`
+                      : asset.quantity > 1
+                        ? `${asset.unit_credits} cr × ${asset.quantity} = ${asset.credits}`
+                        : `${asset.credits} credits`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      );
+    }
+    if (row.type === 'skill' && row.txn) {
+      if (row.txn.details && typeof row.txn.details.invocation_id === 'number') {
+        return <TransactionDetails details={row.txn.details} />;
+      }
+      return <div className="text-muted-2">No line items recorded for this run.</div>;
+    }
+    if (row.txn) {
+      return <TaskDetails txn={row.txn} />;
+    }
+    return null;
+  };
 
   // Every signed-in user gets a creator account row from the backend, so only
   // show the section when there is actual activity to avoid a 0/0/0/0 panel.
@@ -555,300 +1076,157 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
               </>
             )}
 
-            {modelCalls.length > 0 && (
-              <>
-                <h2 className="mt-10 text-xl font-bold tracking-[-0.02em]">Model calls</h2>
-                <p className="mt-1 text-sm text-muted">
-                  Each model task from your last {invocations.length} runs, newest first. LLM rows
-                  show token usage; image/video rows show unit price × quantity.
-                </p>
-                <div className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
-                  <div className="flex items-center justify-between border-b border-line-soft px-4 py-2.5">
-                    <span className="text-xs font-bold uppercase tracking-[0.1em] text-muted-2">
-                      Detail
-                    </span>
-                    <span className="text-xs text-muted-2">
-                      {modelCallsVisible.length} of {modelCalls.length}
-                    </span>
-                  </div>
-                  <ul className="divide-y divide-line-soft">
-                    {modelCallsVisible.map((row) => (
-                      <li
-                        key={row.key}
-                        className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={
-                                row.tag === 'LLM'
-                                  ? 'flex-none rounded-full bg-orange/15 px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-orange-ink'
-                                  : 'flex-none rounded-full bg-line-soft px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-muted-2'
-                              }
-                            >
-                              {row.tag}
-                            </span>
-                            <span className="min-w-0 truncate text-sm font-semibold">{row.label}</span>
-                          </div>
-                          <div className="mt-0.5 text-xs text-muted-2">
-                            {row.detailText} · run #{row.invocationId}
-                            {row.time ? ` · ${new Date(row.time).toLocaleString('en-US')}` : ''}
-                            {row.status === 'failed'
-                              ? ` · failed${row.error ? ` (${row.error})` : ''}`
-                              : ''}
-                          </div>
-                        </div>
-                        <div
-                          className={`flex-none font-mono text-sm font-semibold ${
-                            row.status === 'failed' ? 'text-muted-2' : 'text-ink'
-                          }`}
-                        >
-                          {row.status === 'failed'
-                            ? 'failed'
-                            : `${row.credits.toLocaleString('en-US')} cr`}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                  {modelCalls.length > MODEL_CALL_PREVIEW && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllModelCalls((value) => !value)}
-                      className="w-full border-t border-line-soft px-4 py-2 text-xs font-semibold text-muted-2 transition-colors hover:text-ink"
-                    >
-                      {showAllModelCalls ? 'Show less' : `Show all ${modelCalls.length}`}
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
-            <h2 className="mt-10 text-xl font-bold tracking-[-0.02em]">Skill runs</h2>
+            <h2 className="mt-10 text-xl font-bold tracking-[-0.02em]">Billing ledger</h2>
             <p className="mt-1 text-sm text-muted">
-              Each run settles its Skill fee, token cost and image/video assets separately; refunds
-              and free-quota uses are shown per run.
+              Every Skill run, model call, image or video generation and credit movement in one
+              timeline, newest first. Tick the billing types you want to see.
             </p>
-            {invocations.length === 0 ? (
-              <p className="mt-3 text-sm text-muted">No Skill runs yet.</p>
+
+            <div
+              className="mt-3 flex flex-wrap gap-2"
+              role="group"
+              aria-label="Filter billing types"
+            >
+              {LEDGER_TYPES.map((item) => {
+                const active = ledgerFilters[item.key];
+                return (
+                  <label
+                    key={item.key}
+                    className={`inline-flex cursor-pointer select-none items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-ink/20 bg-surface text-ink shadow-card'
+                        : 'border-line bg-transparent text-muted-2 hover:text-ink'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5 accent-ink"
+                      checked={active}
+                      onChange={() => toggleLedgerType(item.key)}
+                    />
+                    {item.label}
+                    <span className="font-normal text-muted-2">{ledgerTypeCounts[item.key]}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {ledger.length === 0 ? (
+              <p className="mt-3 text-sm text-muted">No billing activity yet.</p>
             ) : (
               <div className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
-                <ul className="divide-y divide-line-soft">
-                  {invocations.map((run) => {
-                    const charged =
-                      run.status === 'failed' ? 0 : run.charged_credits ?? run.total_credits;
-                    const detail = details[run.invocation_id];
-                    const expanded = openRun === run.invocation_id;
-                    return (
-                      <li key={run.invocation_id}>
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-controls={`run-detail-${run.invocation_id}`}
-                          onClick={() => setOpenRun(expanded ? null : run.invocation_id)}
-                          className="w-full px-4 py-3 text-left transition-colors hover:bg-paper"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-semibold text-ink-2">
-                                {run.skill_count > 1 ? `${run.skill_count} Skills` : run.skill_id || 'Skill run'}
-                              </span>
-                              <span
-                                className={`text-xs ${
-                                  run.status === 'failed'
-                                    ? 'font-semibold text-danger'
-                                    : run.status === 'reserved'
-                                      ? 'text-orange-ink'
-                                      : 'text-muted-2'
-                                }`}
-                              >
-                                {statusText(run.status)}
-                              </span>
-                              {run.free_quota_applied && (
-                                <span className="rounded-full bg-orange/15 px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-orange-ink">
-                                  Free quota
-                                </span>
-                              )}
-                              {run.partial_success && (
-                                <span className="rounded-full bg-yellow/25 px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-ink">
-                                  Partial
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className={`text-right text-sm font-bold ${
-                                run.status === 'failed' ? 'text-muted-2' : 'text-ink'
-                              }`}
-                            >
-                              {run.status === 'failed'
-                                ? '0 charged'
-                                : `-${charged.toLocaleString('en-US')}`}
-                            </div>
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-2">
-                            <span>Skill fee {run.skill_fee_credits}</span>
-                            <span>Tokens {run.token_credits}</span>
-                            <span>
-                              Assets {run.asset_credits} ({run.asset_item_count})
-                            </span>
-                            {run.refunded_credits > 0 && (
-                              <span className="font-semibold text-success">
-                                Refunded +{run.refunded_credits.toLocaleString('en-US')}
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                        {expanded && (
-                          <div
-                            id={`run-detail-${run.invocation_id}`}
-                            className="border-t border-line-soft bg-paper/60 px-4 py-3 text-xs"
-                          >
-                            {detail ? (
-                              <>
-                                <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
-                                  <span>Model {detail.model || '—'}</span>
-                                  <span>
-                                    Tokens {detail.token_credits} (in{' '}
-                                    {detail.input_tokens.toLocaleString('en-US')} / out{' '}
-                                    {detail.output_tokens.toLocaleString('en-US')})
-                                  </span>
-                                  <span>Assets {detail.asset_credits}</span>
-                                  {detail.error_code && (
-                                    <span className="font-semibold text-danger">
-                                      Error {detail.error_code}
-                                    </span>
-                                  )}
-                                </div>
-                                {detail.skills.length > 0 && (
-                                  <ul className="mt-2 space-y-1 border-t border-line-soft pt-2">
-                                    {detail.skills.map((line) => (
-                                      <li
-                                        key={line.skill_id}
-                                        className="flex items-center justify-between gap-2"
-                                      >
-                                        <span className="font-medium text-ink-2">{line.skill_id}</span>
-                                        <span className="text-muted-2">
-                                          {line.free_quota_applied
-                                            ? 'free quota'
-                                            : `${line.skill_fee_credits} credits`}
-                                          {line.refunded_credits > 0
-                                            ? ` · ${line.refunded_credits} refunded`
-                                            : ''}
-                                        </span>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                                {detail.assets.length > 0 && (
-                                  <ul className="mt-2 space-y-1 border-t border-line-soft pt-2">
-                                    {detail.assets.map((asset) => (
-                                      <li
-                                        key={asset.id}
-                                        className={`flex items-center justify-between gap-2 ${
-                                          asset.status === 'failed' ? 'text-muted-2' : ''
-                                        }`}
-                                      >
-                                        <span>
-                                          {asset.asset_type} ·{' '}
-                                          {[asset.provider, asset.model].filter(Boolean).join(' · ') ||
-                                            'task'}
-                                        </span>
-                                        <span
-                                          className={
-                                            asset.status === 'failed' ? '' : 'font-medium text-ink-2'
-                                          }
-                                        >
-                                          {asset.status === 'failed'
-                                            ? `failed${asset.error_code ? ` (${asset.error_code})` : ''}`
-                                            : asset.quantity > 1
-                                              ? `${asset.unit_credits} cr × ${asset.quantity} = ${asset.credits}`
-                                              : `${asset.credits} credits`}
-                                        </span>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </>
-                            ) : (
-                              <div className="text-muted-2">Loading line items…</div>
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            <h2 className="mt-10 text-xl font-bold tracking-[-0.02em]">Usage history</h2>
-            {transactions.length > 0 && (
-              <p className="mt-1 text-sm text-muted">
-                Latest {transactions.length} ledger entries, {USAGE_PAGE_SIZE} per page.
-              </p>
-            )}
-            {transactions.length === 0 ? (
-              <p className="mt-3 text-sm text-muted">No usage yet.</p>
-            ) : (
-              <>
-                <div className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
-                  <ul className="divide-y divide-line-soft">
-                    {usageSlice.map((t) => {
-                      const isDebit =
-                        t.type === 'consume' || t.type === 'reserve' || t.type === 'expire';
-                      const isCredit = t.type === 'grant' || t.type === 'release';
-                      const sign = isDebit ? '-' : isCredit ? '+' : t.points >= 0 ? '+' : '';
-                      return (
-                        <li key={t.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold">{t.type_name}</div>
-                            <div className="truncate text-xs text-muted-2">
-                              {t.description || t.biz_type || ''}
-                              {t.created_at
-                                ? ` · ${new Date(t.created_at).toLocaleString('en-US')}`
-                                : ''}
-                            </div>
-                            <TransactionDetails details={t.details} />
-                          </div>
-                          <div
-                            className={`flex-none text-sm font-bold ${isCredit ? 'text-success' : 'text-ink'}`}
-                          >
-                            {sign}
-                            {Math.abs(t.points).toLocaleString('en-US')}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft px-4 py-2.5">
+                  <span className="text-xs font-bold uppercase tracking-[0.1em] text-muted-2">
+                    Ledger
+                  </span>
+                  <span className="text-xs text-muted-2">
+                    {filteredLedger.length} of {ledger.length} entries
+                    {filteredTotals.charged > 0
+                      ? ` · ${filteredTotals.charged.toLocaleString('en-US')} cr charged`
+                      : ''}
+                    {filteredTotals.credited > 0
+                      ? ` · ${filteredTotals.credited.toLocaleString('en-US')} cr credited`
+                      : ''}
+                  </span>
                 </div>
-                {usagePageCount > 1 && (
-                  <nav
-                    aria-label="Usage history pages"
-                    className="mt-3 flex items-center justify-between gap-3"
-                  >
-                    <span className="text-xs text-muted-2">
-                      Page {safeUsagePage + 1} / {usagePageCount}
-                    </span>
-                    <div className="flex gap-2">
+                {filteredLedger.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-sm text-muted">
+                    No entries match the selected billing types.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setLedgerFilters(DEFAULT_LEDGER_FILTERS)}
+                      className="font-semibold text-ink underline"
+                    >
+                      Show all
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <ul className="divide-y divide-line-soft">
+                      {visibleLedger.map((row) => {
+                        const expandable = Boolean(row.run || (row.txn && row.type !== 'credits'));
+                        const expanded = expandable && openRowKey === row.key;
+                        const rowBody = (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`flex-none rounded-full px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] ${ledgerTagClass(row)}`}
+                                >
+                                  {row.tag}
+                                </span>
+                                <span className="min-w-0 truncate text-sm font-semibold text-ink-2">
+                                  {row.title}
+                                </span>
+                                {row.run?.free_quota_applied && (
+                                  <span className="rounded-full bg-orange/15 px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-orange-ink">
+                                    Free quota
+                                  </span>
+                                )}
+                                {row.run?.partial_success && (
+                                  <span className="rounded-full bg-yellow/25 px-2 py-0.5 text-micro font-bold uppercase tracking-[0.08em] text-ink">
+                                    Partial
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 text-xs text-muted-2">
+                                {row.meta}
+                                {row.time
+                                  ? ` · ${new Date(row.time).toLocaleString('en-US')}`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="flex flex-none items-center gap-2 text-right">
+                              <LedgerAmount row={row} />
+                              {expandable && (
+                                <ChevronDown
+                                  className={`h-4 w-4 text-muted-2 transition-transform ${
+                                    expanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                        return (
+                          <li key={row.key}>
+                            {expandable ? (
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                aria-controls={`ledger-detail-${row.key}`}
+                                onClick={() => setOpenRowKey(expanded ? null : row.key)}
+                                className="w-full px-4 py-3 text-left transition-colors hover:bg-paper"
+                              >
+                                {rowBody}
+                              </button>
+                            ) : (
+                              <div className="px-4 py-3">{rowBody}</div>
+                            )}
+                            {expanded && (
+                              <div
+                                id={`ledger-detail-${row.key}`}
+                                className="border-t border-line-soft bg-paper/60 px-4 py-3 text-xs"
+                              >
+                                {renderRowDetail(row)}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {filteredLedger.length > LEDGER_PREVIEW && (
                       <button
                         type="button"
-                        onClick={() => setUsagePage(Math.max(0, safeUsagePage - 1))}
-                        disabled={safeUsagePage === 0}
-                        className="min-h-8 rounded-full border border-line px-3 py-1 text-xs font-semibold text-muted-2 transition-colors hover:text-ink disabled:opacity-40"
+                        onClick={() => setShowAllLedger((value) => !value)}
+                        className="w-full border-t border-line-soft px-4 py-2 text-xs font-semibold text-muted-2 transition-colors hover:text-ink"
                       >
-                        Previous
+                        {showAllLedger ? 'Show less' : `Show all ${filteredLedger.length}`}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setUsagePage(Math.min(usagePageCount - 1, safeUsagePage + 1))}
-                        disabled={safeUsagePage >= usagePageCount - 1}
-                        className="min-h-8 rounded-full border border-line px-3 py-1 text-xs font-semibold text-muted-2 transition-colors hover:text-ink disabled:opacity-40"
-                      >
-                        Next
-                      </button>
-                    </div>
-                  </nav>
+                    )}
+                  </>
                 )}
-              </>
+              </div>
             )}
           </>
         )}
