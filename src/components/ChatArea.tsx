@@ -14,6 +14,8 @@ interface FailedUpload {
   error: string;
 }
 
+const MAX_VIDEO_ATTACHMENTS = 3;
+
 interface ChatAreaProps {
   title: string;
   messages: ChatMessage[];
@@ -697,10 +699,15 @@ export default function ChatArea({
     const list = files ? Array.from(files) : [];
     if (list.length === 0) return;
     const keyAtUploadStart = composerKeyRef.current;
+    let videoCount = attachments.filter((a) => a.type === 'video').length;
     setUploadingCount((count) => count + 1);
     try {
       for (const file of list) {
         if (composerKeyRef.current !== keyAtUploadStart) return;
+        if (file.type.startsWith('video/') && videoCount >= MAX_VIDEO_ATTACHMENTS) {
+          toast(`You can attach up to ${MAX_VIDEO_ATTACHMENTS} videos per message`);
+          continue;
+        }
         try {
           const uploaded = await uploadFile(file);
           // The user switched conversations while this file was uploading: drop it
@@ -716,6 +723,7 @@ export default function ChatArea({
               type: file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'file',
             },
           ]);
+          if (file.type.startsWith('video/')) videoCount += 1;
         } catch (e) {
           if (composerKeyRef.current !== keyAtUploadStart) return;
           const message = extractApiError(e).message || 'Upload failed';
@@ -1034,6 +1042,14 @@ export default function ChatArea({
               >
                 {a.type === 'image' ? (
                   <img src={a.url} alt="" className="h-9 w-9 rounded-lg object-cover" />
+                ) : a.type === 'video' ? (
+                  <video
+                    src={a.url}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="h-9 w-9 rounded-lg bg-ink object-cover"
+                  />
                 ) : (
                   <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-line-soft text-muted-2">
                     <FileText className="h-4 w-4" />

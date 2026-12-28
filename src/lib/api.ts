@@ -91,6 +91,25 @@ export async function getMe(): Promise<UserInfo> {
   return fetchMe();
 }
 
+/**
+ * Cookie-only /auth/me (no Authorization header). The bearer token in
+ * localStorage can outlive an account switch made in another subdomain tab,
+ * and the backend prefers bearer over the shared session cookie — so cookie
+ * identity is the source of truth when checking for cross-tab account changes.
+ * Returns null when there is no cookie session (401/403); throws on network errors.
+ */
+export async function getMeFromCookie(): Promise<UserInfo | null> {
+  const res = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' });
+  if (res.status === 401 || res.status === 403) return null;
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  const payload = (await res.json()) as unknown;
+  const info =
+    payload && typeof payload === 'object' && 'data' in payload
+      ? (payload as { data?: UserInfo }).data
+      : (payload as UserInfo);
+  return info ?? null;
+}
+
 /** Update the signed-in user's display name / avatar / bio. */
 export async function updateProfile(body: {
   name?: string | null;
@@ -433,6 +452,7 @@ interface BackendBlock {
   url?: string;
   filename?: string;
   mime?: string;
+  source?: string;
 }
 
 interface BackendMessage {
@@ -466,6 +486,7 @@ function mapBackendMessage(m: BackendMessage): import('../types').Message {
         url: absolutizeUrl(block.url),
         filename: block.filename || undefined,
         mime: block.mime || undefined,
+        source: block.source || undefined,
       } as MediaBlock,
     ];
   });
@@ -614,13 +635,29 @@ function detectFileType(file: File): string {
   return 'other';
 }
 
-export async function uploadFile(file: File): Promise<UploadedFile> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('file_type', detectFileType(file));
-  const res = (await http.post('/storage/upload', formData)) as unknown as {
-    data?: { upload_id?: string; url?: string; filename?: string; original_name?: string };
+interface UploadEnvelope {
+  data?: {
+    upload_id?: string;
+    url?: string;
+    filename?: string;
+    original_name?: string;
+    session_id?: string;
+    total_chunks?: number;
   };
+}
+
+// Match the platform app: files over 5MB go through the chunked upload endpoints
+// (S3 multipart in production), so large videos stay under the reverse proxy's
+// per-request body limit.
+const CHUNK_SIZE = 5 * 1024 * 1024;
+const CHUNK_UPLOAD_THRESHOLD = 5 * 1024 * 1024;
+const MAX_CHUNK_RETRIES = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function toUploadedFile(res: UploadEnvelope, fallbackName: string): UploadedFile {
   return {
     uploadId: res?.data?.upload_id ?? '',
     // The API returns a relative /uploads/... path; absolutize it so the composer
@@ -628,8 +665,74 @@ export async function uploadFile(file: File): Promise<UploadedFile> {
     // rather than the chat app's own origin.
     url: absolutizeUrl(res?.data?.url ?? ''),
     // Stored filenames are ASCII-safe; show the original name in the composer.
-    filename: res?.data?.original_name ?? res?.data?.filename ?? file.name,
+    filename: res?.data?.original_name ?? res?.data?.filename ?? fallbackName,
   };
+}
+
+async function uploadSingleFile(file: File, fileType: string): Promise<UploadedFile> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('file_type', fileType);
+  const res = (await http.post('/storage/upload', formData)) as unknown as UploadEnvelope;
+  return toUploadedFile(res, file.name);
+}
+
+async function uploadChunkedFile(file: File, fileType: string): Promise<UploadedFile> {
+  const initRes = (await http.post('/storage/upload/chunk/init', {
+    filename: file.name,
+    content_type: file.type || 'application/octet-stream',
+    file_type: fileType,
+    total_size: file.size,
+    chunk_size: CHUNK_SIZE,
+  })) as unknown as UploadEnvelope;
+  const sessionId = initRes?.data?.session_id;
+  if (!sessionId) throw new Error('Failed to initialize upload');
+  const totalChunks = initRes?.data?.total_chunks || Math.ceil(file.size / CHUNK_SIZE);
+
+  try {
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * CHUNK_SIZE;
+      const blob = file.slice(start, Math.min(file.size, start + CHUNK_SIZE));
+      await uploadChunkWithRetry(sessionId, i + 1, blob);
+    }
+    const completeRes = (await http.post(
+      `/storage/upload/chunk/${sessionId}/complete`,
+    )) as unknown as UploadEnvelope;
+    return toUploadedFile(completeRes, file.name);
+  } catch (err) {
+    // Best-effort cleanup of the unfinished server-side session.
+    http.delete(`/storage/upload/chunk/${sessionId}`).catch(() => {});
+    throw err;
+  }
+}
+
+async function uploadChunkWithRetry(
+  sessionId: string,
+  chunkNumber: number,
+  blob: Blob,
+): Promise<void> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < MAX_CHUNK_RETRIES; attempt++) {
+    const formData = new FormData();
+    formData.append('chunk_number', String(chunkNumber));
+    formData.append('chunk', blob, `chunk_${chunkNumber}`);
+    try {
+      await http.post(`/storage/upload/chunk/${sessionId}`, formData);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < MAX_CHUNK_RETRIES - 1) await sleep(1000 * (attempt + 1));
+    }
+  }
+  throw lastErr;
+}
+
+export async function uploadFile(file: File): Promise<UploadedFile> {
+  const fileType = detectFileType(file);
+  if (file.size <= CHUNK_UPLOAD_THRESHOLD) {
+    return uploadSingleFile(file, fileType);
+  }
+  return uploadChunkedFile(file, fileType);
 }
 
 /* ---------------------------------------------------------- URL helpers -- */
@@ -791,6 +894,7 @@ function parseSseEvent(
       url: absolutizeUrl(String(obj.url ?? '')),
       filename: obj.filename ? String(obj.filename) : undefined,
       mime: obj.mime ? String(obj.mime) : undefined,
+      source: obj.source ? String(obj.source) : undefined,
     });
     return;
   }
@@ -829,11 +933,12 @@ export async function chatStream(
     : { skill_id: skillIds[0], message };
   if (sessionId) body.session_id = sessionId;
   if (model) body.model_override = model;
-  // Images go as structured attachments so the model sees real image input.
-  const imageAttachments = (attachments ?? [])
-    .filter((a) => a.type === 'image' && a.uploadId)
+  // Images and videos go as structured attachments so the backend can resolve
+  // them (images become real vision input, videos become reference URLs).
+  const mediaAttachments = (attachments ?? [])
+    .filter((a) => (a.type === 'image' || a.type === 'video') && a.uploadId)
     .map((a) => ({ upload_id: a.uploadId, name: a.name }));
-  if (imageAttachments.length) body.attachments = imageAttachments;
+  if (mediaAttachments.length) body.attachments = mediaAttachments;
   // Omitted entirely means "use the model default", which is not the same as
   // the backend's low/medium/high values — send it only when the user picked one.
   if (thinkingDepth) body.thinking_depth = thinkingDepth;

@@ -131,6 +131,8 @@ export interface MediaBlock {
   url: string;
   filename?: string;
   mime?: string;
+  /** 'generated' marks media produced by this turn's run (vs quoted history). */
+  source?: string;
 }
 
 /** A confirmation the Skill asks for (e.g. image aspect ratio, a parameter choice). */

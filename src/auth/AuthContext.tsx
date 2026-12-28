@@ -1,6 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { getMe, getToken, logout as apiLogout, mintAccessToken } from '../lib/api';
+import {
+  clearToken,
+  getMe,
+  getMeFromCookie,
+  getToken,
+  logout as apiLogout,
+  mintAccessToken,
+} from '../lib/api';
 import type { UserInfo } from '../types';
 
 interface AuthContextValue {
@@ -15,40 +22,104 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const AUTH_CHANNEL = 'neospark-auth';
+const TOKEN_KEY = 'neospark_access_token';
+
+function isUnauthorizedError(err: unknown): boolean {
+  const e = err as { status?: number; response?: { status?: number } } | null;
+  return e?.status === 401 || e?.response?.status === 401;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const lastSyncRef = useRef(0);
+  const userRef = useRef<UserInfo | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const info = await getMe();
-      setUser(info);
-      if (!getToken()) await mintAccessToken();
-    } catch {
-      setUser(null);
-    }
-  }, []);
-
-  // Always ask /auth/me on boot — never gate on a local token. Login state lives
-  // in the session cookie on the API origin, which is exactly what makes these
-  // three cases behave the same: arriving from astro-site, opening the link
-  // directly, or returning from a previous session. If a cookie exists we are
-  // logged in; if not, we are not.
   useEffect(() => {
-    (async () => {
-      try {
+    userRef.current = user;
+  }, [user]);
+
+  // The shared session cookie on the API origin is the source of truth for who
+  // is signed in. The bearer token lives in localStorage per-subdomain and can
+  // outlive an account switch made in another tab (platform vs chat), so on
+  // every sync we check cookie identity and re-mint the token when it differs.
+  const syncUser = useCallback(async (opts?: { force?: boolean; broadcast?: boolean }) => {
+    const now = Date.now();
+    if (!opts?.force && now - lastSyncRef.current < 1500) return;
+    lastSyncRef.current = now;
+    try {
+      const cookieUser = await getMeFromCookie();
+      if (cookieUser === null) {
+        // No cookie session: a bearer-only session may still be valid.
         const info = await getMe();
         setUser(info);
         if (!getToken()) await mintAccessToken();
-      } catch {
-        setUser(null);
-      } finally {
-        setIsLoading(false);
+      } else {
+        let needsNewToken = !getToken();
+        if (!needsNewToken) {
+          try {
+            const tokenUser = await getMe();
+            if (tokenUser.id !== cookieUser.id) needsNewToken = true;
+          } catch (err) {
+            if (isUnauthorizedError(err)) needsNewToken = true;
+            else throw err;
+          }
+        }
+        if (needsNewToken) {
+          clearToken();
+          await mintAccessToken();
+        }
+        setUser(cookieUser);
       }
-    })();
+      if (opts?.broadcast) channelRef.current?.postMessage({ type: 'auth-changed' });
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        clearToken();
+        setUser(null);
+      }
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void syncUser({ force: true });
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(AUTH_CHANNEL);
+      channelRef.current = channel;
+      channel.onmessage = (event: MessageEvent) => {
+        const data = event.data as { type?: string } | null;
+        if (data?.type === 'auth-changed') void syncUser({ force: true });
+      };
+    }
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TOKEN_KEY) void syncUser({ force: true });
+    };
+    const onFocus = () => void syncUser();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void syncUser();
+    };
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      channelRef.current?.close();
+      channelRef.current = null;
+    };
+  }, [syncUser]);
+
+  const refresh = useCallback(async () => {
+    await syncUser({ force: true, broadcast: true });
+  }, [syncUser]);
 
   const openLogin = useCallback(() => setLoginModalOpen(true), []);
   const closeLogin = useCallback(() => setLoginModalOpen(false), []);
@@ -56,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await apiLogout();
     setUser(null);
+    channelRef.current?.postMessage({ type: 'auth-changed' });
   }, []);
 
   return (

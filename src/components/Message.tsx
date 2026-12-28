@@ -60,6 +60,11 @@ function MediaThumb({
       >
         {children}
       </button>
+      {block.source === 'generated' ? (
+        <span className="pointer-events-none absolute left-1 top-1 z-10 rounded-full bg-ink/80 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-surface">
+          Generated
+        </span>
+      ) : null}
       <button
         type="button"
         aria-label="Resize"
@@ -114,8 +119,13 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
   const released = billing.released_credits ?? 0;
   const skills = billing.skills ?? [];
   const assets = billing.assets ?? [];
+  const succeededAssets = assets.filter((asset) => asset.status !== 'failed');
+  const failedAssets = assets.filter((asset) => asset.status === 'failed');
   const hasBreakdown =
     skills.length > 0 || assets.length > 0 || totalCredits > 0 || released > 0 || billing.status === 'failed';
+  const [open, setOpen] = useState(
+    billing.partial_success || (billing.status === 'failed' && charged > 0),
+  );
   const appealHref = `mailto:alex.zhang@useneospark.com?subject=${encodeURIComponent(
     `Charge appeal — Run #${billing.invocation_id}`,
   )}&body=${encodeURIComponent(
@@ -124,21 +134,27 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
       ...(billing.request_id ? [`Request ID: ${billing.request_id}`] : []),
       `Skill: ${billing.skill_id ?? 'n/a'}`,
       `Status: ${billing.status}`,
-      `Charged: ${charged} credits`,
+      `Used: ${charged} credits`,
       '',
       'Describe the issue:',
     ].join('\n'),
   )}`;
 
   return (
-    <details className="rounded-xl border border-line bg-paper/60 px-3 py-2 text-xs">
+    <details
+      open={open}
+      onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+      className="rounded-xl border border-line bg-paper/60 px-3 py-2 text-xs"
+    >
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 text-muted-2 marker:hidden">
         <span className="font-semibold text-ink-2">
-          {charged.toLocaleString('en-US')} credits charged
+          {charged.toLocaleString('en-US')} credits used
         </span>
         {billing.status === 'failed' ? (
           <span className="rounded-full bg-danger/10 px-2 py-0.5 font-semibold text-danger">
-            Failed · no charge
+            {charged > 0
+              ? `Failed · ${charged.toLocaleString('en-US')} credits used`
+              : 'Failed · no charge'}
           </span>
         ) : billing.status === 'reserved' ? (
           <span className="rounded-full bg-line-soft px-2 py-0.5 font-semibold text-muted-2">
@@ -152,7 +168,9 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
         ) : null}
         {billing.partial_success ? (
           <span className="rounded-full bg-yellow/25 px-2 py-0.5 font-semibold text-ink">
-            Partial success
+            {assets.length > 0
+              ? `Partial success · ${succeededAssets.length} done, ${failedAssets.length} failed`
+              : 'Partial success'}
           </span>
         ) : null}
         {released > 0 ? (
@@ -169,18 +187,36 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
       </summary>
       {hasBreakdown ? (
         <div className="mt-2 space-y-2">
-          {billing.status === 'failed' ? (
+          {billing.status === 'failed' && charged === 0 ? (
             <p className="text-muted-2">
               This run failed — the reserved hold was released and the net charge is 0 credits.
             </p>
           ) : (
-            <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
-              <span>Skill fees {billing.skill_fee_credits.toLocaleString('en-US')}</span>
-              <span>Tokens {billing.token_credits.toLocaleString('en-US')}</span>
-              <span>
-                Assets {billing.asset_credits.toLocaleString('en-US')} ({billing.asset_item_count})
-              </span>
-            </div>
+            <>
+              {billing.partial_success ? (
+                <p className="text-muted-2">
+                  This run partially completed:{' '}
+                  {succeededAssets.length > 0
+                    ? `${succeededAssets.length} item${succeededAssets.length === 1 ? '' : 's'} finished and were charged`
+                    : `${charged.toLocaleString('en-US')} credits were used`}
+                  {failedAssets.length > 0
+                    ? `. ${failedAssets.length} item${failedAssets.length === 1 ? '' : 's'} failed and ${failedAssets.length === 1 ? 'was' : 'were'} not charged.`
+                    : '.'}
+                </p>
+              ) : billing.status === 'failed' ? (
+                <p className="text-muted-2">
+                  This run failed — {charged.toLocaleString('en-US')} credits were used for the
+                  items that completed.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-2">
+                <span>Skill fees {billing.skill_fee_credits.toLocaleString('en-US')}</span>
+                <span>Tokens {billing.token_credits.toLocaleString('en-US')}</span>
+                <span>
+                  Assets {billing.asset_credits.toLocaleString('en-US')} ({billing.asset_item_count})
+                </span>
+              </div>
+            </>
           )}
           {skills.length > 1 ? (
             <ul className="space-y-1 border-t border-line-soft pt-1.5">
@@ -207,8 +243,8 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
                   </span>
                   <span className={asset.status === 'failed' ? 'text-muted-2' : ''}>
                     {asset.status === 'failed'
-                      ? `failed${asset.error_code ? ` (${asset.error_code})` : ''}`
-                      : `${asset.credits} credits`}
+                      ? `failed${asset.error_code ? ` (${asset.error_code})` : ''} · no charge`
+                      : `${billing.partial_success ? 'completed · ' : ''}${asset.credits} credits`}
                   </span>
                 </li>
               ))}

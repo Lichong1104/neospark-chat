@@ -343,8 +343,11 @@ function SpendTable({ title, rows, empty }: { title: string; rows: SpendRow[]; e
 }
 
 export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void; onOpenNav: () => void }) {
-  const { user, openLogin } = useAuth();
+  const { user, isLoading: authLoading, openLogin } = useAuth();
+  const userId = user?.id ?? null;
   const [balance, setBalance] = useState<BalanceInfo | null>(null);
+  const [balanceStatus, setBalanceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [reloadTick, setReloadTick] = useState(0);
   const [transactions, setTransactions] = useState<PointTransaction[]>([]);
   const [invocations, setInvocations] = useState<SkillBilling[]>([]);
   const [details, setDetails] = useState<Record<number, SkillInvocationDetail>>({});
@@ -356,9 +359,33 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
     useState<Record<LedgerType, boolean>>(DEFAULT_LEDGER_FILTERS);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) {
+      setBalance(null);
+      setBalanceStatus('loading');
+      setTransactions([]);
+      setInvocations([]);
+      setDetails({});
+      setCreator(null);
+      setEarnings([]);
+      return;
+    }
     let cancelled = false;
-    getBalance().then(setBalance).catch(() => {});
+    setBalance(null);
+    setBalanceStatus('loading');
+    setTransactions([]);
+    setInvocations([]);
+    setDetails({});
+    setCreator(null);
+    setEarnings([]);
+    getBalance()
+      .then((res) => {
+        if (cancelled) return;
+        setBalance(res);
+        setBalanceStatus('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setBalanceStatus('error');
+      });
     getBillingHistory(30).then(setTransactions).catch(() => {});
     getCreatorAccount().then(setCreator).catch(() => {});
     getCreatorEarnings().then(setEarnings).catch(() => {});
@@ -388,7 +415,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [userId, reloadTick]);
 
   const spend = useMemo(() => {
     const skills = new Map<string, SpendRow>();
@@ -881,9 +908,19 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
       creator.total_earned_credits > 0 ||
       earnings.length > 0);
 
+  const creditValue = (value: number | undefined): string => {
+    if (balanceStatus === 'loading') return 'Loading…';
+    if (balanceStatus === 'error' || value === undefined) return '—';
+    return value.toLocaleString('en-US');
+  };
+
   return (
     <PageShell title="Balance & usage" onBack={onBack} onOpenNav={onOpenNav}>
-        {!user ? (
+        {authLoading ? (
+          <div className="rounded-2xl border border-line bg-surface p-8 text-center text-sm text-muted shadow-card">
+            Loading your account…
+          </div>
+        ) : !user ? (
           <div className="rounded-2xl border border-line bg-surface p-8 text-center shadow-card">
             <p className="text-base text-muted">Sign in to see your balance and subscription.</p>
             <button
@@ -901,6 +938,24 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
               Credits are spent on image, video and Skill runs. You can top up anytime from the pricing page.
             </p>
 
+            {balanceStatus === 'error' && (
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-5 shadow-card">
+                <div>
+                  <p className="text-sm font-semibold text-ink">We couldn&apos;t load your credits.</p>
+                  <p className="mt-1 text-sm text-muted">
+                    Your balance is safe — check your connection and try again.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((n) => n + 1)}
+                  className="min-h-10 rounded-full bg-ink px-5 py-2 text-sm font-semibold text-surface"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             <div className="mt-6 grid gap-3 sm:grid-cols-3">
               <div className="rounded-2xl border border-line bg-surface p-5 shadow-card">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.12em] text-muted-2">
@@ -908,7 +963,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                   Available
                 </div>
                 <div className="mt-2 text-3xl font-bold tracking-[-0.03em]">
-                  {balance ? balance.available_points.toLocaleString('en-US') : '—'}
+                  {creditValue(balanceStatus === 'ready' ? balance?.available_points : undefined)}
                 </div>
               </div>
               <div className="rounded-2xl border border-line bg-surface p-5 shadow-card">
@@ -917,7 +972,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                   Frozen
                 </div>
                 <div className="mt-2 text-3xl font-bold tracking-[-0.03em]">
-                  {balance ? balance.frozen_points.toLocaleString('en-US') : '—'}
+                  {creditValue(balanceStatus === 'ready' ? balance?.frozen_points : undefined)}
                 </div>
               </div>
               <div className="rounded-2xl border border-line bg-surface p-5 shadow-card">
@@ -925,7 +980,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                   Total
                 </div>
                 <div className="mt-2 text-3xl font-bold tracking-[-0.03em]">
-                  {balance ? balance.total_points.toLocaleString('en-US') : '—'}
+                  {creditValue(balanceStatus === 'ready' ? balance?.total_points : undefined)}
                 </div>
               </div>
             </div>
