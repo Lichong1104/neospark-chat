@@ -124,6 +124,7 @@ export interface ModelOption {
   id: string;
   label: string;
   supportsThinking?: boolean;
+  supportsVision?: boolean;
 }
 
 export interface MediaBlock {

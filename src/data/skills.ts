@@ -13,16 +13,33 @@ export const SKILLS: Skill[] = [
 ];
 
 export const MODELS: ModelOption[] = [
-  { id: 'anthropic:claude-opus-5', label: 'Claude Opus 5', supportsThinking: true },
-  { id: 'anthropic:claude-opus-5-5', label: 'Claude Opus 5.5', supportsThinking: true },
-  { id: 'openai:gpt-6-astra', label: 'GPT-6 Astra', supportsThinking: true },
-  { id: 'openai:gpt-6.3-astra', label: 'GPT-6.3 Astra', supportsThinking: true },
-  { id: 'gemini:gemini-4-carbon', label: 'Gemini 4 Carbon', supportsThinking: true },
-  { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', supportsThinking: true },
-  { id: 'gemini:gemini-4-neon', label: 'Gemini 4 Neon', supportsThinking: true },
-  { id: 'deepseek:deepseek-flash', label: 'DeepSeek 4.1 Flash', supportsThinking: true },
-  { id: 'deepseek:deepseek-v4-pro', label: 'DeepSeek V4 Pro', supportsThinking: true },
+  { id: 'anthropic:claude-opus-5', label: 'Claude Opus 5', supportsThinking: true, supportsVision: true },
+  { id: 'anthropic:claude-opus-5-5', label: 'Claude Opus 5.5', supportsThinking: true, supportsVision: true },
+  { id: 'openai:gpt-6-astra', label: 'GPT-6 Astra', supportsThinking: true, supportsVision: true },
+  { id: 'openai:gpt-6.3-astra', label: 'GPT-6.3 Astra', supportsThinking: true, supportsVision: true },
+  { id: 'gemini:gemini-4-carbon', label: 'Gemini 4 Carbon', supportsThinking: true, supportsVision: true },
+  { id: 'gemini:gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', supportsThinking: true, supportsVision: true },
+  { id: 'gemini:gemini-4-neon', label: 'Gemini 4 Neon', supportsThinking: true, supportsVision: true },
+  { id: 'deepseek:deepseek-flash', label: 'DeepSeek 4.1 Flash', supportsThinking: true, supportsVision: false },
+  { id: 'deepseek:deepseek-v4-pro', label: 'DeepSeek V4 Pro', supportsThinking: true, supportsVision: false },
 ];
+
+const VISION_PROVIDERS = new Set(['anthropic', 'openai', 'gemini']);
+
+/** Whether this model can receive image attachments as multimodal input. */
+export function modelSupportsVision(models: ModelOption[], id: string): boolean {
+  const option = models.find((m) => m.id === id);
+  if (option?.supportsVision !== undefined) return option.supportsVision;
+  // Older backend without the flag: fall back to provider capability.
+  return VISION_PROVIDERS.has(id.split(':')[0]);
+}
+
+/** Preferred vision-capable model when the selected one cannot read images. */
+export function pickVisionModel(models: ModelOption[]): ModelOption | undefined {
+  const preferred = models.find((m) => m.id === 'gemini:gemini-4-carbon');
+  if (preferred && modelSupportsVision(models, preferred.id)) return preferred;
+  return models.find((m) => modelSupportsVision(models, m.id));
+}
 
 // Emoji per skill id, so skills fetched from the backend get the same warm
 // mark as the fallback catalogue.

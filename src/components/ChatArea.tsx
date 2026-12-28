@@ -5,6 +5,7 @@ import type { Attachment, MediaBlock, Message as ChatMessage, ModelOption, Skill
 import { Message } from './Message';
 import { extractApiError, previewSkillPricing, uploadFile } from '../lib/api';
 import type { ShareStatus } from '../lib/api';
+import { modelSupportsVision, pickVisionModel } from '../data/skills';
 import { cn, uid } from '../lib/utils';
 
 interface FailedUpload {
@@ -700,6 +701,7 @@ export default function ChatArea({
     if (list.length === 0) return;
     const keyAtUploadStart = composerKeyRef.current;
     let videoCount = attachments.filter((a) => a.type === 'video').length;
+    let switchedForVision = false;
     setUploadingCount((count) => count + 1);
     try {
       for (const file of list) {
@@ -724,6 +726,19 @@ export default function ChatArea({
             },
           ]);
           if (file.type.startsWith('video/')) videoCount += 1;
+          if (
+            file.type.startsWith('image/') &&
+            !switchedForVision &&
+            !modelSupportsVision(models, model)
+          ) {
+            const vision = pickVisionModel(models);
+            if (vision) {
+              switchedForVision = true;
+              onModelChange(vision.id);
+              const currentLabel = models.find((m) => m.id === model)?.label ?? model;
+              toast(`${currentLabel} can't read images — switched to ${vision.label}`);
+            }
+          }
         } catch (e) {
           if (composerKeyRef.current !== keyAtUploadStart) return;
           const message = extractApiError(e).message || 'Upload failed';

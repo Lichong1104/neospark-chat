@@ -12,7 +12,7 @@ import DocsPage from './DocsPage';
 import UserPage from './UserPage';
 import SkillsPage from './SkillsPage';
 import ApiKeysPage from './ApiKeysPage';
-import { MODELS, SKILLS } from '../data/skills';
+import { MODELS, SKILLS, modelSupportsVision, pickVisionModel } from '../data/skills';
 import { chatStream, deleteSession, extractApiError, getSessionMessages, getShareStatus, listModels, listSessions, listSkills, pinSession, previewSkillPricing, renameSession, setShareIndexing, shareSession, unshareSession } from '../lib/api';
 import type { ShareStatus } from '../lib/api';
 import type { Attachment, MediaBlock, Message, Session, SkillBilling, SkillPricingPreview, ThinkingDepth, View } from '../types';
@@ -340,7 +340,19 @@ export default function ChatPage() {
     ) => {
       const skillIds = skillIdsOverride ?? selectedSkills;
       const requestSessionId = sessionIdOverride === undefined ? activeId : sessionIdOverride;
-      const requestModel = modelOverride ?? model;
+      // Text-only models never receive image pixels; switch to a vision model
+      // instead of letting the model answer "I can only see a link".
+      const effectiveModel = modelOverride ?? model;
+      const visionFallback =
+        attachments.some((a) => a.type === 'image') && !modelSupportsVision(models, effectiveModel)
+          ? pickVisionModel(models)
+          : undefined;
+      const requestModel = modelOverride ?? visionFallback?.id ?? model;
+      if (visionFallback && !modelOverride) {
+        const currentLabel = models.find((m) => m.id === model)?.label ?? model;
+        setModel(visionFallback.id);
+        toast(`${currentLabel} can't read images — switched to ${visionFallback.label}`);
+      }
       const requestDepth = thinkingDepthOverride === undefined ? thinkingDepth : thinkingDepthOverride;
       const content = attachments.length > 0 ? buildMessageWithAttachments(text, attachments) : text.trim();
       if (!content || streamingRef.current) return;
