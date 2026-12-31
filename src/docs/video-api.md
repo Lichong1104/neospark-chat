@@ -2,7 +2,7 @@
 
 This document explains how to integrate NeoSpark video generation into your application using an API Key.
 
-> **Version Notes**: This document corresponds to the `seedance-2.0` / `seedance-2.0-fast` / `seedance-2.5` / `gemini-omni-flash-preview` / `kling-3.0` / `kling-3.0-omni` / `minimax-h3` / `wan3.0-video` / `grok-imagine-video` versions. `omni-fast` / `omni-fast-v2v` have been removed from the model list (2026-09-22), and the legacy SDance API is deprecated.
+> **Version Notes**: This document corresponds to the `seedance-2.0` / `seedance-2.0-fast` / `seedance-2.5` / `gemini-omni-flash-preview` / `kling-3.0` / `kling-3.0-omni` / `minimax-h3` / `wan3.0-video` / `grok-imagine-video` / `muse-video-2` versions. `omni-fast` / `omni-fast-v2v` have been removed from the model list (2026-09-22), and the legacy SDance API is deprecated.
 
 ## Table of Contents
 
@@ -244,6 +244,7 @@ The following models are currently supported for video generation:
 | `minimax-h3` | Next-generation open general-purpose multimodal video model, supports text-to-video/image-to-video/first-last-frame/multimodal reference, reference audio | `768p`, `2k` | 15s | Available |
 | `wan3.0-video` | Alibaba Cloud DashScope Wan 3.0, supports text-to-video/image-to-video/video-to-video, reference audio, **document input (PPT/doc/xls/pdf/md)** | `480p`, `720p`, `1080p` | 30s | Available |
 | `grok-imagine-video` | xAI Grok Imagine Video v1.5 (via WaveSpeedAI), supports text-to-video/first-frame image-to-video/multi-reference images (≤7) | `480p`, `720p`, `1080p` | 1~15s | Available |
+| `muse-video-2` | Meta Muse Video 2 (via WaveSpeedAI), first-frame image-to-video only, native dialogue/SFX/music | `480p`, `720p`, `1080p` | 4~30s (default 5s) | Available |
 
 > **Naming Note**: Internally, the code recognizes `doubao-seedance-2-0-260128` / `doubao-seedance-2-0-fast-260128` / `doubao-seedance-2.5` as aliases of `seedance-2.0` / `seedance-2.0-fast` / `seedance-2.5`, but the external API consistently uses `seedance-2.0` / `seedance-2.0-fast` / `seedance-2.5`.
 >
@@ -270,6 +271,9 @@ Here `price_per_million` varies by resolution and whether an input video is incl
 **Grok Imagine Video** (1 USD = 274 credits, no 0.79 compensation):
 - Text-to-video: $0.08/second → approximately 22 credits/second
 - Image-to-video/reference-image-to-video: $0.09/second → approximately 25 credits/second
+
+**Muse Video 2** (1 USD = 274 credits, no 0.79 compensation):
+- Image-to-video: $0.08/second → `22 × duration` credits (e.g., 110 credits for 5s)
 
 **Tencent Cloud Kling Models**:
 Converted from Kling's official USD pricing (1 USD ≈ 274 credits):
@@ -308,6 +312,11 @@ The backend first compresses images to JPEG and converts them to base64 data URI
 - **Grok Imagine Video**:
   - Supports `16:9` / `1:1` / `9:16` / `3:2` / `2:3`, 1~15 seconds
   - Up to 7 reference images (including the first frame)
+- **Muse Video 2 (`muse-video-2`)**:
+  - First-frame image-to-video only: a first frame (`first_frame_url` / `first_frame_upload_id` / `first_frame_path`) is **required**
+  - Duration 4~30s (default 5); `prompt` up to 9900 characters (wrap spoken dialogue in quotes)
+  - Ratios: `adaptive` / `16:9` / `9:16` / `1:1` / `4:3` / `3:4` / `21:9` (`adaptive` omits `aspect_ratio` upstream so it follows the input image)
+  - Does not support last frame, reference image lists, reference video or reference audio (returns 400). Native dialogue/SFX/music are always generated (`generate_audio` has no effect). Upstream ignores `resolution` (accepted for API compatibility only)
 - **Wan 3.0**:
   - Supports reference audio (`reference_audio_*`) and document input (`reference_file_*`, only 1, ≤100MB, ≤50 pages)
   - Reference images/first frame/last frame can be used simultaneously; reference images are submitted as base64 data URIs
@@ -365,9 +374,9 @@ Creates a new video generation task.
 | Field | Type | Required | Description |
 |------|------|------|------|
 | prompt | string | Yes | Video description text, 1-2000 characters |
-| model | string | No | Model name, defaults to `seedance-2.0`. Options: `seedance-2.0-fast`, `seedance-2.5`, `gemini-omni-flash-preview`, `kling-3.0`, `kling-3.0-omni`, `minimax-h3`, `wan3.0-video`, `grok-imagine-video` |
-| duration | int | No | Video duration (seconds). Default 5. Seedance 2.0/2.0-fast/Kling/Gemini Omni Flash/MiniMax-H3 support 4~15; Seedance 2.5 and Wan 3.0 support 4~30; Grok Imagine supports 1~15 |
-| ratio | string | No | Aspect ratio, default `16:9`. MiniMax-H3 additionally supports `adaptive`; Grok Imagine supports `16:9`/`1:1`/`9:16`/`3:2`/`2:3` |
+| model | string | No | Model name, defaults to `seedance-2.0`. Options: `seedance-2.0-fast`, `seedance-2.5`, `gemini-omni-flash-preview`, `kling-3.0`, `kling-3.0-omni`, `minimax-h3`, `wan3.0-video`, `grok-imagine-video`, `muse-video-2` |
+| duration | int | No | Video duration (seconds). Default 5. Seedance 2.0/2.0-fast/Kling/Gemini Omni Flash/MiniMax-H3 support 4~15; Seedance 2.5, Wan 3.0 and Muse Video 2 support 4~30; Grok Imagine supports 1~15 |
+| ratio | string | No | Aspect ratio, default `16:9`. MiniMax-H3 additionally supports `adaptive`; Grok Imagine supports `16:9`/`1:1`/`9:16`/`3:2`/`2:3`; Muse Video 2 supports `adaptive`/`16:9`/`9:16`/`1:1`/`4:3`/`3:4`/`21:9` |
 | resolution | string | No | Resolution, default `720p`. Supported ranges vary by model; see "Supported Models and Pricing" |
 | generate_audio | bool | No | Whether to generate audio, default `false` |
 | watermark | bool | No | Whether to add a watermark, default `false`. Note: the Seedance series (via Moyu gateway) is currently not passed through to upstream; it is only stored |
@@ -438,6 +447,7 @@ Creates a new video generation task.
 - `minimax-h3` - Next-generation open general-purpose multimodal video model, supports 768p/2k, text-to-video/image-to-video/first-last-frame/multimodal reference
 - `wan3.0-video` - Alibaba Cloud DashScope Wan 3.0, supports text-to-video/image-to-video/video-to-video (reference-to-video, reference videos drive the output), reference audio, **document input (PPT/doc/xls/pdf/md, ≤100MB, maximum 1)**
 - `grok-imagine-video` - xAI Grok Imagine Video v1.5 (via WaveSpeedAI), supports text-to-video/first-frame image-to-video/multi-reference images (≤7), 1~15 seconds
+- `muse-video-2` - Meta Muse Video 2 (via WaveSpeedAI), first-frame image-to-video only, 4~30s, native dialogue/SFX/music
 
 For the actual billing logic, see "Supported Models and Pricing"; the frontend should use the `pricing.estimated_cost` returned by the API.
 
@@ -461,6 +471,7 @@ For the actual billing logic, see "Supported Models and Pricing"; the frontend s
 | `minimax-h3` | `768p`, `2k` |
 | `wan3.0-video` | `480p`, `720p`, `1080p` |
 | `grok-imagine-video` | `480p`, `720p`, `1080p` |
+| `muse-video-2` | `480p`, `720p`, `1080p` |
 
 **Note**: The `kling-3.0` series does not support `480p`. `gemini-omni-flash-preview` supports `360p` (not `480p`). `minimax-h3` only supports `768p` and `2k`. `wan3.0-video` does not support `4k`.
 
@@ -1589,6 +1600,7 @@ VIDEO_PRICES = {
     "minimax-h3": 15,
     "wan3.0-video": 27,  # 720p 基准，480p=14, 1080p=55
     "grok-imagine-video": 22,  # 文生；图生/参考图生约 25
+    "muse-video-2": 22,  # 首帧图生 $0.08/秒
 }
 
 def calculate_video_cost(model: str, duration: int) -> int:
@@ -1709,4 +1721,4 @@ Config.validate()
 
 **Document Version**: 2.5
 **Last Updated**: 2026-09-22
-**Compatible Versions**: seedance-2.0 / seedance-2.0-fast / seedance-2.5 / gemini-omni-flash-preview / kling-3.0 / kling-3.0-omni / minimax-h3 / wan3.0-video / grok-imagine-video
+**Compatible Versions**: seedance-2.0 / seedance-2.0-fast / seedance-2.5 / gemini-omni-flash-preview / kling-3.0 / kling-3.0-omni / minimax-h3 / wan3.0-video / grok-imagine-video / muse-video-2
