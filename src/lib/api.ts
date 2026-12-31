@@ -415,11 +415,19 @@ export async function getBillingPortal(): Promise<string> {
   return res.url;
 }
 
-export async function getBillingHistory(limit = 30): Promise<PointTransaction[]> {
-  const res = (await http.get('/drawing/billing/history', { params: { limit } })) as unknown as {
-    data?: { transactions?: PointTransaction[] };
+export async function getBillingHistory(
+  options: { limit?: number; offset?: number; type?: string } = {},
+): Promise<{ transactions: PointTransaction[]; total: number }> {
+  const { limit = 50, offset = 0, type } = options;
+  const params: Record<string, unknown> = { limit, offset };
+  if (type) params.type = type;
+  const res = (await http.get('/drawing/billing/history', { params })) as unknown as {
+    data?: { transactions?: PointTransaction[]; total?: number };
   };
-  return res?.data?.transactions ?? [];
+  return {
+    transactions: res?.data?.transactions ?? [],
+    total: res?.data?.total ?? 0,
+  };
 }
 
 export interface CancelSubscriptionResult {

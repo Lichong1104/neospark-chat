@@ -65,6 +65,29 @@ const emptySpendRow = (key: string): SpendRow => ({
 
 const SPEND_PREVIEW_ROWS = 6;
 const LEDGER_PREVIEW = 15;
+const TXN_PAGE_SIZE = 100;
+const INV_PAGE_SIZE = 20;
+
+async function fetchInvocationDetails(
+  runs: SkillBilling[],
+  onDetail: (detail: SkillInvocationDetail) => void,
+): Promise<void> {
+  // Pull each run's split so the spend breakdown and row drill-down can
+  // reuse one fetch. Three workers keep the burst off the API.
+  const queue = [...runs];
+  const worker = async () => {
+    for (;;) {
+      const run = queue.shift();
+      if (!run) return;
+      try {
+        onDetail(await getSkillInvocation(run.invocation_id));
+      } catch {
+        // A missing detail only drops that run from the breakdown.
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+}
 
 const LEDGER_TYPES: { key: LedgerType; label: string }[] = [
   { key: 'skill', label: 'Skill fees' },
@@ -349,7 +372,13 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
   const [balanceStatus, setBalanceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [reloadTick, setReloadTick] = useState(0);
   const [transactions, setTransactions] = useState<PointTransaction[]>([]);
+  const [txnTotal, setTxnTotal] = useState(0);
+  const [txnOffset, setTxnOffset] = useState(0);
+  const [txnLoading, setTxnLoading] = useState(false);
   const [invocations, setInvocations] = useState<SkillBilling[]>([]);
+  const [invTotal, setInvTotal] = useState(0);
+  const [invOffset, setInvOffset] = useState(0);
+  const [invLoading, setInvLoading] = useState(false);
   const [details, setDetails] = useState<Record<number, SkillInvocationDetail>>({});
   const [openRowKey, setOpenRowKey] = useState<string | null>(null);
   const [creator, setCreator] = useState<CreatorAccount | null>(null);
@@ -363,7 +392,13 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
       setBalance(null);
       setBalanceStatus('loading');
       setTransactions([]);
+      setTxnTotal(0);
+      setTxnOffset(0);
+      setTxnLoading(false);
       setInvocations([]);
+      setInvTotal(0);
+      setInvOffset(0);
+      setInvLoading(false);
       setDetails({});
       setCreator(null);
       setEarnings([]);
@@ -373,7 +408,13 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
     setBalance(null);
     setBalanceStatus('loading');
     setTransactions([]);
+    setTxnTotal(0);
+    setTxnOffset(0);
+    setTxnLoading(false);
     setInvocations([]);
+    setInvTotal(0);
+    setInvOffset(0);
+    setInvLoading(false);
     setDetails({});
     setCreator(null);
     setEarnings([]);
@@ -386,36 +427,86 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
       .catch(() => {
         if (!cancelled) setBalanceStatus('error');
       });
-    getBillingHistory(30).then(setTransactions).catch(() => {});
+    getBillingHistory({ limit: TXN_PAGE_SIZE, offset: 0 })
+      .then((res) => {
+        if (cancelled) return;
+        setTransactions(res.transactions);
+        setTxnTotal(res.total);
+        setTxnOffset(res.transactions.length);
+      })
+      .catch(() => {});
     getCreatorAccount().then(setCreator).catch(() => {});
     getCreatorEarnings().then(setEarnings).catch(() => {});
-    listSkillInvocations(20)
-      .then(async (res) => {
+    listSkillInvocations(INV_PAGE_SIZE, 0)
+      .then((res) => {
         if (cancelled) return;
         setInvocations(res.invocations);
-        // Pull each run's split so the spend breakdown and row drill-down can
-        // reuse one fetch. Three workers keep the burst off the API.
-        const queue = [...res.invocations];
-        const loaded: Record<number, SkillInvocationDetail> = {};
-        const worker = async () => {
-          for (;;) {
-            const run = queue.shift();
-            if (!run || cancelled) return;
-            try {
-              loaded[run.invocation_id] = await getSkillInvocation(run.invocation_id);
-            } catch {
-              // A missing detail only drops that run from the breakdown.
-            }
-            if (!cancelled) setDetails({ ...loaded });
-          }
-        };
-        await Promise.all([worker(), worker(), worker()]);
+        setInvTotal(res.total);
+        setInvOffset(res.invocations.length);
+        void fetchInvocationDetails(res.invocations, (detail) => {
+          if (cancelled) return;
+          setDetails((prev) => ({ ...prev, [detail.invocation_id]: detail }));
+        });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [userId, reloadTick]);
+
+  const mergeDetail = (detail: SkillInvocationDetail) => {
+    setDetails((prev) => ({ ...prev, [detail.invocation_id]: detail }));
+  };
+
+  const loadMoreTransactions = async () => {
+    if (txnLoading || txnOffset >= txnTotal) return;
+    setTxnLoading(true);
+    try {
+      const res = await getBillingHistory({ limit: TXN_PAGE_SIZE, offset: txnOffset });
+      setTransactions((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        return [...prev, ...res.transactions.filter((t) => !seen.has(t.id))];
+      });
+      setTxnTotal(res.total);
+      setTxnOffset((prev) =>
+        res.transactions.length === 0 ? res.total : prev + res.transactions.length,
+      );
+    } catch {
+      // Keep what is already loaded; the button stays for a retry.
+    } finally {
+      setTxnLoading(false);
+    }
+  };
+
+  const loadMoreInvocations = async () => {
+    if (invLoading || invOffset >= invTotal) return;
+    setInvLoading(true);
+    try {
+      const res = await listSkillInvocations(INV_PAGE_SIZE, invOffset);
+      setInvocations((prev) => {
+        const seen = new Set(prev.map((run) => run.invocation_id));
+        return [...prev, ...res.invocations.filter((run) => !seen.has(run.invocation_id))];
+      });
+      setInvTotal(res.total);
+      setInvOffset((prev) =>
+        res.invocations.length === 0 ? res.total : prev + res.invocations.length,
+      );
+      await fetchInvocationDetails(res.invocations, mergeDetail);
+    } catch {
+      // Keep what is already loaded; the button stays for a retry.
+    } finally {
+      setInvLoading(false);
+    }
+  };
+
+  const loadMoreLedger = async () => {
+    await Promise.all([
+      txnOffset < txnTotal ? loadMoreTransactions() : Promise.resolve(),
+      invOffset < invTotal ? loadMoreInvocations() : Promise.resolve(),
+    ]);
+  };
+
+  const hasMoreHistory = txnOffset < txnTotal || invOffset < invTotal;
 
   const spend = useMemo(() => {
     const skills = new Map<string, SpendRow>();
@@ -1086,9 +1177,23 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
               <>
                 <h2 className="mt-10 text-xl font-bold tracking-[-0.02em]">Spend breakdown</h2>
                 <p className="mt-1 text-sm text-muted">
-                  Last {invocations.length} runs, split by category (image generation, video
-                  generation, LLM tokens, other compute), then by Skill fee, asset type and model.
+                  Last {invocations.length}
+                  {invTotal > invocations.length ? ` of ${invTotal}` : ''} runs, split by category
+                  (image generation, video generation, LLM tokens, other compute), then by Skill
+                  fee, asset type and model.
                 </p>
+                {invOffset < invTotal && (
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreInvocations()}
+                    disabled={invLoading}
+                    className="mt-3 min-h-9 rounded-full border border-line px-4 text-xs font-semibold text-ink-2 transition-colors hover:border-ink/30 disabled:opacity-50"
+                  >
+                    {invLoading
+                      ? 'Loading…'
+                      : `Load older runs (${invocations.length} of ${invTotal})`}
+                  </button>
+                )}
                 {spend.categories.length > 0 && (
                   <div className="mt-3 rounded-2xl border border-line bg-surface p-4 shadow-card">
                     <div className="text-xs font-bold uppercase tracking-[0.12em] text-muted-2">
@@ -1280,6 +1385,16 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                       </button>
                     )}
                   </>
+                )}
+                {hasMoreHistory && (
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreLedger()}
+                    disabled={txnLoading || invLoading}
+                    className="w-full border-t border-line-soft px-4 py-2 text-xs font-semibold text-muted-2 transition-colors hover:text-ink disabled:opacity-50"
+                  >
+                    {txnLoading || invLoading ? 'Loading…' : 'Load older history'}
+                  </button>
                 )}
               </div>
             )}
