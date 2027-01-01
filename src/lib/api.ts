@@ -20,6 +20,27 @@ export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+// 身份变化（退出/换号）时中止属于旧账号的在途 SSE 流，避免旧数据写入新账号界面。
+let sessionEpochController = new AbortController();
+export function invalidateSessionRequests(): void {
+  sessionEpochController.abort();
+  sessionEpochController = new AbortController();
+}
+
+function withSessionEpochSignal(signal: AbortSignal | undefined): AbortSignal {
+  const epochSignal = sessionEpochController.signal;
+  if (!signal) return epochSignal;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted || epochSignal.aborted) {
+    abort();
+    return controller.signal;
+  }
+  signal.addEventListener('abort', abort, { once: true });
+  epochSignal.addEventListener('abort', abort, { once: true });
+  return controller.signal;
+}
+
 const http = axios.create({
   baseURL: API_BASE,
   // The session cookie (neospark_session) lives on the API origin and is sent
@@ -72,12 +93,15 @@ export async function emailLogin(
   code: string,
   turnstileToken?: string | null,
 ): Promise<void> {
+  // 先清掉旧账号的本地 Bearer，防止登录与铸 token 请求被后端按旧 Bearer 身份处理。
+  clearToken();
   await http.post('/auth/email/login', {
     email,
     code,
     referral_code: null,
     turnstile_token: turnstileToken ?? null,
   });
+  clearToken();
   await mintAccessToken();
 }
 
@@ -154,11 +178,17 @@ export async function mintAccessToken(): Promise<string | null> {
 
 export async function logout(): Promise<void> {
   try {
-    await http.post('/auth/logout');
+    // 不带本地 Bearer 调退出：后端按 Cookie session 撤销，避免误撤其他会话。
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
   } catch {
     // even if the backend is unreachable, clear local state
   }
   clearToken();
+  invalidateSessionRequests();
 }
 
 export function googleLoginUrl(next = '/'): string {
@@ -951,17 +981,16 @@ export async function chatStream(
   // the backend's low/medium/high values — send it only when the user picked one.
   if (thinkingDepth) body.thinking_depth = thinkingDepth;
 
-  const token = getToken();
+  // 扣费/会话接口统一以共享 Cookie session 为身份来源，不附 localStorage 旧 Bearer。
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
-    signal,
+    signal: withSessionEpochSignal(signal),
   });
 
   if (!res.ok) {

@@ -5,6 +5,7 @@ import {
   getMe,
   getMeFromCookie,
   getToken,
+  invalidateSessionRequests,
   logout as apiLogout,
   mintAccessToken,
 } from '../lib/api';
@@ -36,54 +37,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const lastSyncRef = useRef(0);
+  const syncSeqRef = useRef(0);
   const userRef = useRef<UserInfo | null>(null);
-
-  useEffect(() => {
-    userRef.current = user;
-  }, [user]);
 
   // The shared session cookie on the API origin is the source of truth for who
   // is signed in. The bearer token lives in localStorage per-subdomain and can
-  // outlive an account switch made in another tab (platform vs chat), so on
-  // every sync we check cookie identity and re-mint the token when it differs.
-  const syncUser = useCallback(async (opts?: { force?: boolean; broadcast?: boolean }) => {
-    const now = Date.now();
-    if (!opts?.force && now - lastSyncRef.current < 1500) return;
-    lastSyncRef.current = now;
-    try {
-      const cookieUser = await getMeFromCookie();
-      if (cookieUser === null) {
-        // No cookie session: a bearer-only session may still be valid.
-        const info = await getMe();
-        setUser(info);
-        if (!getToken()) await mintAccessToken();
-      } else {
-        let needsNewToken = !getToken();
-        if (!needsNewToken) {
-          try {
-            const tokenUser = await getMe();
-            if (tokenUser.id !== cookieUser.id) needsNewToken = true;
-          } catch (err) {
-            if (isUnauthorizedError(err)) needsNewToken = true;
-            else throw err;
-          }
-        }
-        if (needsNewToken) {
-          clearToken();
-          await mintAccessToken();
-        }
-        setUser(cookieUser);
-      }
-      if (opts?.broadcast) channelRef.current?.postMessage({ type: 'auth-changed' });
-    } catch (err) {
-      if (isUnauthorizedError(err)) {
-        clearToken();
-        setUser(null);
-      }
-    } finally {
-      setIsLoading(false);
+  // outlive a logout or account switch made on another subdomain, so we never
+  // fall back to a cached bearer when there is no cookie session.
+  const commitUser = useCallback((next: UserInfo | null) => {
+    const prev = userRef.current;
+    if (prev?.id !== next?.id) {
+      invalidateSessionRequests();
     }
+    userRef.current = next;
+    setUser(next);
   }, []);
+
+  const syncUser = useCallback(
+    async (opts?: { force?: boolean; broadcast?: boolean }) => {
+      const now = Date.now();
+      if (!opts?.force && now - lastSyncRef.current < 1500) return;
+      lastSyncRef.current = now;
+      const seq = ++syncSeqRef.current;
+      try {
+        const cookieUser = await getMeFromCookie();
+        if (seq !== syncSeqRef.current) return;
+        if (cookieUser === null) {
+          // Cookie 已退出（可能是在 SkillHub 或另一个标签退出的）：清掉本地残留 Bearer，直接视为未登录。
+          clearToken();
+          commitUser(null);
+        } else {
+          let needsNewToken = !getToken();
+          if (!needsNewToken) {
+            try {
+              const tokenUser = await getMe();
+              if (tokenUser.id !== cookieUser.id) needsNewToken = true;
+            } catch (err) {
+              if (isUnauthorizedError(err)) needsNewToken = true;
+              else throw err;
+            }
+          }
+          if (seq !== syncSeqRef.current) return;
+          if (needsNewToken) {
+            clearToken();
+            await mintAccessToken();
+          }
+          if (seq !== syncSeqRef.current) return;
+          commitUser(cookieUser);
+        }
+        if (opts?.broadcast) channelRef.current?.postMessage({ type: 'auth-changed' });
+      } catch (err) {
+        if (seq !== syncSeqRef.current) return;
+        if (isUnauthorizedError(err)) {
+          clearToken();
+          commitUser(null);
+        }
+      } finally {
+        if (seq === syncSeqRef.current) setIsLoading(false);
+      }
+    },
+    [commitUser],
+  );
 
   useEffect(() => {
     void syncUser({ force: true });
@@ -101,16 +115,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event.key === TOKEN_KEY) void syncUser({ force: true });
     };
     const onFocus = () => void syncUser();
+    const onPageShow = (event: PageTransitionEvent) => void syncUser({ force: event.persisted });
     const onVisibility = () => {
       if (document.visibilityState === 'visible') void syncUser();
     };
 
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
       channelRef.current?.close();
       channelRef.current = null;
@@ -126,9 +143,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     await apiLogout();
-    setUser(null);
+    syncSeqRef.current += 1;
+    commitUser(null);
     channelRef.current?.postMessage({ type: 'auth-changed' });
-  }, []);
+  }, [commitUser]);
 
   return (
     <AuthContext.Provider
