@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Coins, Snowflake, Tag, Wallet } from 'lucide-react';
 import PageShell from '../components/PageShell';
+import { CreditFeedbackButton } from '../components/CreditFeedbackButton';
 import { useAuth } from '../auth/AuthContext';
 import {
   absolutizeUrl,
@@ -46,6 +47,7 @@ interface LedgerRow {
   meta: string;
   credits: number;
   direction: 'debit' | 'credit';
+  neutral?: boolean;
   failed: boolean;
   error: string | null;
   time: string | null;
@@ -149,6 +151,13 @@ const ledgerTagClass = (row: LedgerRow): string => {
 function LedgerAmount({ row }: { row: LedgerRow }) {
   if (row.failed) {
     return <span className="text-sm font-bold text-muted-2">failed</span>;
+  }
+  if (row.neutral) {
+    return (
+      <span className="font-mono text-xs font-semibold text-muted-2" title="Unfrozen hold — returns your own reserved credits, not new credits">
+        {row.credits.toLocaleString('en-US')} unfrozen
+      </span>
+    );
   }
   if (row.direction === 'credit') {
     return (
@@ -831,8 +840,26 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
         continue;
       }
 
-      const isCredit = t.type === 'grant' || t.type === 'release';
-      const isDebit = t.type === 'consume' || t.type === 'reserve' || t.type === 'expire';
+      if (t.type === 'release') {
+        rows.push({
+          key: `txn:${t.id}`,
+          type: 'credits',
+          tag: 'Hold released',
+          title: t.description || 'Reserved credits returned to your available balance',
+          meta: `Unfreeze of your own hold, not new credits · balance ${t.total_points_after.toLocaleString('en-US')}`,
+          credits: Math.abs(t.points),
+          direction: 'debit',
+          neutral: true,
+          failed: false,
+          error: null,
+          time: t.created_at,
+          txn: t,
+        });
+        continue;
+      }
+
+      const isCredit = t.type === 'grant';
+      const isDebit = t.type === 'consume' || t.type === 'expire';
       const direction: 'debit' | 'credit' = isCredit
         ? 'credit'
         : isDebit
@@ -847,7 +874,11 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
         key: `txn:${t.id}`,
         type: 'credits',
         tag: t.type_name || t.type,
-        title: t.description || t.type_name || 'Credit entry',
+        title:
+          t.description ||
+          (t.type === 'expire'
+            ? 'Credits expired and cleared from balance'
+            : t.type_name || t.type),
         meta: metaParts.join(' · '),
         credits: Math.abs(t.points),
         direction,
@@ -889,7 +920,7 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
     let charged = 0;
     let credited = 0;
     for (const row of filteredLedger) {
-      if (row.failed) continue;
+      if (row.failed || row.neutral) continue;
       if (row.direction === 'debit') charged += row.credits;
       else credited += row.credits;
     }
@@ -1269,6 +1300,17 @@ export default function BalancePage({ onBack, onOpenNav }: { onBack: () => void;
                   </label>
                 );
               })}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-soft bg-paper px-3.5 py-2.5">
+              <span className="text-xs text-muted-2">
+                Notice an unexpected charge or missing credits? Send a report straight to our billing team.
+              </span>
+              <CreditFeedbackButton
+                defaultCategory="credit_missing"
+                label="Report a credit issue"
+                className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink-2 transition-colors hover:border-ink hover:text-ink"
+              />
             </div>
 
             {ledger.length === 0 ? (

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, Brain, Check, ChevronDown, Coins, Copy, FileText, Globe, Loader2, Menu, Paperclip, RotateCw, Search, Share2, Sparkles, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, Brain, Check, ChevronDown, Coins, Copy, FileText, Globe, Loader2, Menu, Paperclip, RotateCw, Search, Share2, Sparkles, Square, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Attachment, MediaBlock, Message as ChatMessage, ModelOption, Skill, SkillBilling, SkillPricingItem, SkillPricingPreview, ThinkingDepth } from '../types';
 import { Message } from './Message';
@@ -22,6 +22,7 @@ interface ChatAreaProps {
   messages: ChatMessage[];
   streaming: boolean;
   loadingHistory: boolean;
+  onStop: () => void;
   draft: string;
   onDraftChange: (text: string) => void;
   /** Returns false when the send is rejected, so the composer keeps the draft. */
@@ -220,6 +221,7 @@ export default function ChatArea({
   messages,
   streaming,
   loadingHistory,
+  onStop,
   draft,
   onDraftChange,
   onSend,
@@ -881,6 +883,7 @@ export default function ChatArea({
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey) {
+      if (streaming) return;
       e.preventDefault();
       send();
     }
@@ -1134,10 +1137,9 @@ export default function ChatArea({
                     key={id}
                     type="button"
                     onClick={() => onToggleSkill(id)}
-                    disabled={streaming}
                     title={skill.description}
                     aria-label={`Remove ${skill.name}`}
-                    className="flex min-h-8 items-center gap-1.5 rounded-full border border-orange bg-orange px-2.5 py-1 text-xs font-semibold text-ink transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex min-h-8 items-center gap-1.5 rounded-full border border-orange bg-orange px-2.5 py-1 text-xs font-semibold text-ink transition-opacity hover:opacity-80"
                   >
                     <span className="text-sm leading-none">{skill.emoji}</span>
                     {skill.name}
@@ -1200,22 +1202,19 @@ export default function ChatArea({
                 aria-activedescendant={
                   slashOpen && filteredItems.length > 0 ? `slash-item-${slashIndex}` : undefined
                 }
-                contentEditable={!streaming}
+                contentEditable
                 suppressContentEditableWarning
                 onInput={handleEditorInput}
                 onPaste={handleEditorPaste}
                 onKeyDown={handleKeyDown}
-                className={cn(
-                  'composer-editor max-h-56 min-h-14 overflow-y-auto whitespace-pre-wrap break-words px-2 py-1.5 text-base leading-relaxed outline-none sm:min-h-16 sm:max-h-72',
-                  streaming && 'cursor-not-allowed opacity-60',
-                )}
+                className="composer-editor max-h-56 min-h-14 overflow-y-auto whitespace-pre-wrap break-words px-2 py-1.5 text-base leading-relaxed outline-none sm:min-h-16 sm:max-h-72"
               />
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={uploading || streaming}
+                disabled={uploading}
                 className="flex h-10 w-10 flex-none items-center justify-center rounded-xl text-muted-2 transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Add attachment"
                 title="Add attachment"
@@ -1225,12 +1224,11 @@ export default function ChatArea({
               <button
                 type="button"
                 onClick={openSkillPicker}
-                disabled={streaming}
                 title="Select a skill"
                 aria-haspopup="menu"
                 aria-expanded={slashOpen}
                 className={cn(
-                  'flex h-10 flex-none items-center gap-1 rounded-xl px-2.5 text-sm font-semibold transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40',
+                  'flex h-10 flex-none items-center gap-1 rounded-xl px-2.5 text-sm font-semibold transition-colors hover:bg-line-soft hover:text-ink',
                   skillHint ? 'bg-orange/15 text-orange-ink' : 'text-muted-2',
                 )}
               >
@@ -1256,12 +1254,11 @@ export default function ChatArea({
                     setThinkingOpen(false);
                     setModelOpen((v) => !v);
                   }}
-                  disabled={streaming}
                   aria-haspopup="menu"
                   aria-expanded={modelOpen}
                   aria-label={modelLabel}
                   title={modelLabel}
-                  className="flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl px-2.5 text-sm font-semibold text-muted-2 transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl px-2.5 text-sm font-semibold text-muted-2 transition-colors hover:bg-line-soft hover:text-ink"
                 >
                   <ModelIcon modelId={model} className="h-4 w-4 flex-none" />
                   <span className="hidden truncate min-[360px]:block">{modelLabel}</span>
@@ -1307,13 +1304,12 @@ export default function ChatArea({
                       setModelOpen(false);
                       setThinkingOpen((v) => !v);
                     }}
-                    disabled={streaming}
                     aria-haspopup="menu"
                     aria-expanded={thinkingOpen}
                     aria-label={`Thinking depth: ${thinkingLabel}`}
                     title={`Thinking depth: ${thinkingLabel}`}
                     className={cn(
-                      'flex h-10 items-center gap-1 rounded-xl px-2 text-sm font-semibold transition-colors hover:bg-line-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40',
+                      'flex h-10 items-center gap-1 rounded-xl px-2 text-sm font-semibold transition-colors hover:bg-line-soft hover:text-ink',
                       thinkingDepth ? 'text-ink-2' : 'text-muted-2',
                     )}
                   >
@@ -1361,17 +1357,18 @@ export default function ChatArea({
               )}
               <button
                 type="button"
-                onClick={send}
-                disabled={(!draft.trim() && attachments.length === 0) || streaming || uploading}
-                aria-label={streaming ? 'Generating' : 'Send'}
+                onClick={streaming ? onStop : send}
+                disabled={streaming ? false : (!draft.trim() && attachments.length === 0) || uploading}
+                aria-label={streaming ? 'Stop generating' : 'Send'}
+                title={streaming ? 'Stop generating' : 'Send'}
                 className={cn(
                   'flex h-10 w-10 flex-none items-center justify-center rounded-full bg-orange text-ink shadow-[0_1px_2px_rgba(10,10,10,.3),0_8px_18px_-8px_rgba(10,10,10,.5)] transition-[transform,background-color] duration-200',
                   streaming
-                    ? 'cursor-wait'
+                    ? 'hover:scale-105 hover:bg-orange-deep'
                     : 'hover:scale-105 hover:bg-orange-deep disabled:scale-100 disabled:bg-line-soft disabled:text-muted-2 disabled:shadow-none',
                 )}
               >
-                {streaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+                {streaming ? <Square className="h-3.5 w-3.5 fill-current" /> : <ArrowUp className="h-4 w-4" />}
               </button>
             </div>
             <input
@@ -1495,7 +1492,11 @@ export default function ChatArea({
               </div>
             )}
           </div>
-          {!skillHint && authenticated ? (
+          {streaming ? (
+            <p className="mt-1.5 px-1 text-xs text-muted-2">
+              You can draft your next message and adjust Skill, model or thinking depth now — changes apply to the next turn. Use the Stop button to end this response.
+            </p>
+          ) : !skillHint && authenticated ? (
             <p id="composer-hint" className="mt-1.5 hidden px-1 text-xs text-muted-2 sm:block">
               Enter to send · @ to mention a skill or file
             </p>
@@ -1504,7 +1505,9 @@ export default function ChatArea({
             {authenticated ? '' : 'Sign in to send messages.'}
           </span>
           <span id="composer-busy-status" role="status" className="sr-only">
-            {streaming ? 'Generating a response. The message box is read-only until it finishes.' : ''}
+            {streaming
+              ? 'Generating a response. You can type and adjust controls for your next message, or press Stop generating to end the current response.'
+              : ''}
           </span>
         </div>
       </div>

@@ -276,6 +276,20 @@ export async function listSkillInvocations(
   return { invocations: res?.invocations ?? [], total: res?.total ?? 0 };
 }
 
+export type CreditFeedbackCategory = 'charge_dispute' | 'credit_missing' | 'other';
+
+export async function submitCreditFeedback(payload: {
+  category: CreditFeedbackCategory;
+  description: string;
+  invocation_id?: number | null;
+  context_note?: string | null;
+}): Promise<{ id: number; status: string }> {
+  return (await http.post('/billing/credit-feedback', payload)) as unknown as {
+    id: number;
+    status: string;
+  };
+}
+
 /** One run's full split: per-Skill fees and internal image/video asset entries. */
 export async function getSkillInvocation(
   invocationId: number,
@@ -923,7 +937,10 @@ function parseSseEvent(
     return;
   }
   if (obj.type === 'text') {
-    handlers.onText(String(obj.text ?? obj.content ?? ''));
+    const rawText = obj.text ?? obj.content ?? '';
+    const text =
+      typeof rawText === 'string' ? rawText : (describeErrorPayload(rawText).message ?? '');
+    if (text) handlers.onText(text);
     return;
   }
   if (obj.type === 'image' || obj.type === 'video' || obj.type === 'file') {
@@ -939,7 +956,7 @@ function parseSseEvent(
   // Final payload: { content, done, session_id, blocks, files, usage, billing }.
   if (obj.session_id) onSession(String(obj.session_id));
   handlers.onDone({
-    content: obj.content ? String(obj.content) : undefined,
+    content: typeof obj.content === 'string' && obj.content ? obj.content : undefined,
     session_id: obj.session_id ? String(obj.session_id) : undefined,
     billing:
       obj.billing && typeof obj.billing === 'object' ? (obj.billing as SkillBilling) : undefined,

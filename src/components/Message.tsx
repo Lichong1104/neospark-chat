@@ -8,6 +8,7 @@ import type { MediaBlock, Message as ChatMessage, SkillBilling } from '../types'
 import { assetExtension, normalizeMessageContent } from '../lib/media';
 import { cn } from '../lib/utils';
 import { BrandMark } from './BrandMark';
+import { CreditFeedbackButton } from './CreditFeedbackButton';
 
 const MIN_MEDIA_SIZE = 112;
 const MAX_MEDIA_SIZE = 448;
@@ -126,19 +127,10 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
   const [open, setOpen] = useState(
     billing.partial_success || (billing.status === 'failed' && charged > 0),
   );
-  const appealHref = `mailto:alex.zhang@useneospark.com?subject=${encodeURIComponent(
-    `Charge appeal — Run #${billing.invocation_id}`,
-  )}&body=${encodeURIComponent(
-    [
-      `Run ID: #${billing.invocation_id}`,
-      ...(billing.request_id ? [`Request ID: ${billing.request_id}`] : []),
-      `Skill: ${billing.skill_id ?? 'n/a'}`,
-      `Status: ${billing.status}`,
-      `Used: ${charged} credits`,
-      '',
-      'Describe the issue:',
-    ].join('\n'),
-  )}`;
+  const appealContext =
+    charged > 0 || billing.status === 'failed'
+      ? `Status: ${billing.status} · charged ${charged} credits`
+      : null;
 
   return (
     <details
@@ -255,12 +247,12 @@ function BillingPanel({ billing }: { billing: SkillBilling }) {
               Run #{billing.invocation_id}
               {billing.request_id ? ` · ${billing.request_id}` : ''}
             </span>
-            <a
-              href={appealHref}
-              className="font-semibold text-ink-2 underline decoration-line-soft underline-offset-2 transition-colors hover:text-ink"
-            >
-              Appeal charge
-            </a>
+            <CreditFeedbackButton
+              invocationId={billing.invocation_id}
+              contextNote={appealContext}
+              label="Appeal charge"
+              className="rounded-md px-2 py-0.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-line-soft hover:text-ink"
+            />
           </div>
         </div>
       ) : null}
@@ -338,6 +330,13 @@ export function Message({
 
   const { text: displayContent, media } = normalizeMessageContent(message.content, message.media ?? []);
   const showThinking = message.streaming && !displayContent && media.length === 0;
+  const isInsufficient = /insufficient|not\s+(?:have\s+)?enough credits/i.test(displayContent);
+  const isErrorLike =
+    !message.streaming &&
+    (isInsufficient ||
+      displayContent.startsWith('Error:') ||
+      displayContent.includes('No credits were charged') ||
+      message.billing?.status === 'failed');
 
   return (
     <div className="group animate-fade-up flex items-start gap-3">
@@ -355,6 +354,14 @@ export function Message({
                     <table {...props} />
                   </div>
                 ),
+                a: ({ node: _node, href, ...props }) => (
+                  <a
+                    href={href}
+                    {...(href?.startsWith('/') ? {} : { target: '_blank', rel: 'noreferrer noopener' })}
+                    className="font-semibold text-ink underline decoration-ink/40 underline-offset-4 transition-colors hover:decoration-ink"
+                    {...props}
+                  />
+                ),
               }}
             >
               {displayContent}
@@ -364,9 +371,16 @@ export function Message({
           <ThinkingDots />
         ) : null}
 
-        {!message.streaming && displayContent ? (
-          <div className="flex justify-start">
-            <CopyButton text={displayContent} />
+        {!message.streaming && (displayContent || isErrorLike) ? (
+          <div className="flex items-center gap-1.5">
+            {displayContent ? <CopyButton text={displayContent} /> : null}
+            {isErrorLike ? (
+              <CreditFeedbackButton
+                invocationId={message.billing?.invocation_id}
+                contextNote={displayContent.slice(0, 200)}
+                label={isInsufficient ? 'Need help with credits?' : 'Report an issue'}
+              />
+            ) : null}
           </div>
         ) : null}
 

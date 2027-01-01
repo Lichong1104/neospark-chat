@@ -31,8 +31,11 @@ function notifyBalanceChanged(balance?: number | null): void {
   );
 }
 
-function friendlyErrorContent(message: string, code?: string): string {
-  if (code === 'insufficient_points') return INSUFFICIENT_CREDITS_CONTENT;
+function friendlyErrorContent(message: string, code?: string, status?: number): string {
+  if (code === 'insufficient_points' || status === 402) return INSUFFICIENT_CREDITS_CONTENT;
+  if (!message.trim() || message.includes('[object Object]')) {
+    return 'The model request failed before producing a result. No credits were charged — please try again or switch models.';
+  }
   return message;
 }
 
@@ -49,6 +52,7 @@ export default function ChatPage() {
   const navigate = useNavigate();
 
   const [skills, setSkills] = useState(SKILLS);
+  const [skillsLoaded, setSkillsLoaded] = useState(false);
   const [models, setModels] = useState(MODELS);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -59,6 +63,7 @@ export default function ChatPage() {
   const [thinkingDepth, setThinkingDepth] = useState<ThinkingDepth | null>(null);
   const [draft, setDraft] = useState('');
   const [pendingAuto, setPendingAuto] = useState<{ skill: string; message: string } | null>(null);
+  const [jumpSkill, setJumpSkill] = useState<{ raw: string; message: string; auto: boolean } | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -73,6 +78,7 @@ export default function ChatPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef(false);
+  const streamingMsgIdRef = useRef<string | null>(null);
 
   // Catalogue (anonymous). On failure keep the fallback snapshot. Also used by the
   // account menu after a skill is renamed / disabled / deleted so the composer's
@@ -80,12 +86,14 @@ export default function ChatPage() {
   const refreshSkills = useCallback(() => {
     listSkills()
       .then((list) => {
-        if (!list.length) return;
-        setSkills(list);
-        // Disabled skills stay in the account menu but must drop out of the
-        // composer: picking one would only fail at run time.
-        const selectable = new Set(list.filter((s) => s.isActive !== false).map((s) => s.id));
-        setSelectedSkills((prev) => prev.filter((id) => selectable.has(id)));
+        if (list.length) {
+          setSkills(list);
+          // Disabled skills stay in the account menu but must drop out of the
+          // composer: picking one would only fail at run time.
+          const selectable = new Set(list.filter((s) => s.isActive !== false).map((s) => s.id));
+          setSelectedSkills((prev) => prev.filter((id) => selectable.has(id)));
+        }
+        setSkillsLoaded(true);
       })
       .catch(() => {});
   }, []);
@@ -147,18 +155,15 @@ export default function ChatPage() {
   }, [user, selectedSkills, model]);
 
   // Jump-in intent from the marketing site (?skill=<id>&message=<text>&auto=1).
+  // Skill ids not in the static snapshot are resolved against the live catalogue
+  // once listSkills() returns, so newly published Skills are not dropped.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const skillParam = params.get('skill');
     const messageParam = params.get('message');
     const auto = params.get('auto') === '1';
-    if (messageParam) setDraft(messageParam);
-    if (skillParam && SKILLS.some((s) => s.id === skillParam)) {
-      setSelectedSkills((prev) => (prev.includes(skillParam) ? prev : [...prev, skillParam]));
-    }
-    if (auto && skillParam && messageParam) {
-      setPendingAuto({ skill: skillParam, message: messageParam });
-    }
+    if (messageParam && !(auto && skillParam)) setDraft(messageParam);
+    if (skillParam) setJumpSkill({ raw: skillParam, message: messageParam ?? '', auto });
     // Clear the query now, except for auto intents: those keep it so a
     // full-page Google OAuth redirect can carry the intent back.
     if ((skillParam || messageParam || auto) && !auto) {
@@ -166,12 +171,50 @@ export default function ChatPage() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!jumpSkill) return;
+    const match = skills.find((s) => s.id === jumpSkill.raw);
+    if (!match && !skillsLoaded) return;
+    const resolvedId = match?.id ?? null;
+    setJumpSkill(null);
+    if (!resolvedId) return;
+    setSelectedSkills((prev) => (prev.includes(resolvedId) ? prev : [...prev, resolvedId]));
+    if (jumpSkill.auto && jumpSkill.message) {
+      setPendingAuto({ skill: resolvedId, message: jumpSkill.message });
+    }
+  }, [skills, skillsLoaded, jumpSkill]);
+
+  const finalizeAbortedMessage = useCallback((note?: string) => {
+    const msgId = streamingMsgIdRef.current;
+    if (!msgId) return;
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== msgId) return m;
+        const base = m.content.trimEnd();
+        const content = note ? (base ? `${base}\n\n${note}` : note) : m.content;
+        return { ...m, content, streaming: false };
+      }),
+    );
+  }, []);
+
   const cancelStream = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    streamingMsgIdRef.current = null;
     streamingRef.current = false;
     setStreaming(false);
   }, []);
+
+  const stopStream = useCallback(() => {
+    finalizeAbortedMessage('*Stopped by you — any unused reserved credits return to your balance.*');
+    abortRef.current?.abort();
+    abortRef.current = null;
+    streamingMsgIdRef.current = null;
+    streamingRef.current = false;
+    setStreaming(false);
+    // The backend releases the hold in its disconnect cleanup; poll balance after it settles.
+    window.setTimeout(() => notifyBalanceChanged(), 1500);
+  }, [finalizeAbortedMessage]);
 
   const newChat = useCallback(() => {
     cancelStream();
@@ -371,6 +414,7 @@ export default function ChatPage() {
 
       const controller = new AbortController();
       abortRef.current = controller;
+      streamingMsgIdRef.current = asstId;
 
       let acc = '';
       const media: MediaBlock[] = [];
@@ -412,6 +456,7 @@ export default function ChatPage() {
               const text = friendlyErrorContent(msg, info?.code);
               if (info?.code === 'insufficient_points') toast('Not enough credits — top up to continue');
               acc = acc ? `${acc}\n\n${text}` : text;
+              patch({ content: acc });
             },
             onConfirm: (prompt) => {
               patch({ confirm: prompt });
@@ -436,13 +481,17 @@ export default function ChatPage() {
         if (controller.signal.aborted) return;
         const err = extractApiError(e);
         applyBilling(err.billing);
-        const text = friendlyErrorContent(err.message, err.code);
+        const text = friendlyErrorContent(err.message, err.code, err.status);
         patch({ content: acc ? `${acc}\n\n${text}` : text, media, streaming: false });
-        toast(err.code === 'insufficient_points' ? 'Not enough credits — top up to continue' : err.message);
+        const insufficient = err.code === 'insufficient_points' || err.status === 402;
+        toast(insufficient ? 'Not enough credits — top up to continue' : err.message);
       } finally {
-        abortRef.current = null;
-        streamingRef.current = false;
-        setStreaming(false);
+        if (abortRef.current === controller) abortRef.current = null;
+        if (streamingMsgIdRef.current === asstId) {
+          streamingMsgIdRef.current = null;
+          streamingRef.current = false;
+          setStreaming(false);
+        }
         if (!controller.signal.aborted) notifyBalanceChanged();
       }
     },
@@ -585,6 +634,7 @@ export default function ChatPage() {
             messages={messages}
             streaming={streaming}
             loadingHistory={loadingHistory}
+            onStop={stopStream}
             draft={draft}
             onDraftChange={setDraft}
             onSend={sendFromComposer}
