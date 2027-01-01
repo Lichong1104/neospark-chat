@@ -37,6 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const lastSyncRef = useRef(0);
+  const trailingTimerRef = useRef<number | null>(null);
   const syncSeqRef = useRef(0);
   const userRef = useRef<UserInfo | null>(null);
 
@@ -56,7 +57,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const syncUser = useCallback(
     async (opts?: { force?: boolean; broadcast?: boolean }) => {
       const now = Date.now();
-      if (!opts?.force && now - lastSyncRef.current < 1500) return;
+      if (!opts?.force && now - lastSyncRef.current < 1500) {
+        // 节流窗口内不直接丢弃同步：安排尾沿补跑，确保本次切回页面的检查一定执行。
+        if (trailingTimerRef.current !== null) window.clearTimeout(trailingTimerRef.current);
+        trailingTimerRef.current = window.setTimeout(() => {
+          trailingTimerRef.current = null;
+          void syncUser({ force: true });
+        }, 1500 - (now - lastSyncRef.current));
+        return;
+      }
+      if (trailingTimerRef.current !== null) {
+        window.clearTimeout(trailingTimerRef.current);
+        trailingTimerRef.current = null;
+      }
       lastSyncRef.current = now;
       const seq = ++syncSeqRef.current;
       try {
@@ -131,6 +144,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       channelRef.current?.close();
       channelRef.current = null;
+      if (trailingTimerRef.current !== null) window.clearTimeout(trailingTimerRef.current);
+      syncSeqRef.current += 1;
     };
   }, [syncUser]);
 
