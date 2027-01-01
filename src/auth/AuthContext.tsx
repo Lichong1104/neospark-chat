@@ -153,6 +153,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await syncUser({ force: true, broadcast: true });
   }, [syncUser]);
 
+  useEffect(() => {
+    if (user) setLoginModalOpen(false);
+  }, [user]);
+
   const openLogin = useCallback(() => setLoginModalOpen(true), []);
   const closeLogin = useCallback(() => setLoginModalOpen(false), []);
 
